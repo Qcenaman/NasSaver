@@ -5,16 +5,19 @@ import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.FileOps
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
+import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
+import com.qcenaman.nassaver.core.share.Shares
 import java.io.File
 import java.util.Locale
 
-/** JSON endpoints for the web page: folder listings and search. Changes go through WebDAV. */
+/** JSON endpoints for the web page: folder listings, search and share links. File changes go through WebDAV. */
 class Api(
     private val fs: VirtualFs,
     private val waker: PcWaker? = null,
     private val driveNames: DriveNames? = null,
+    private val shares: Shares? = null,
     private val searchLimit: Int = 300,
     private val searchBudgetMs: Long = 8000,
     private val now: () -> Long = System::currentTimeMillis,
@@ -22,6 +25,7 @@ class Api(
     fun handle(req: Request, sub: String): Response {
         if (sub == "/wol" && waker != null) return wol(req, waker)
         if (sub == "/drive-name" && driveNames != null) return driveName(req, driveNames)
+        if (sub == "/shares" && shares != null) return shares(req, shares)
         if (req.method != "GET") return Response.text(405, "method not allowed\n")
         return when (sub) {
             "/list" -> list(req.query["path"] ?: "/")
@@ -50,6 +54,36 @@ class Api(
         val error = names.rename(req.query["drive"].orEmpty(), req.query["name"].orEmpty())
             ?: return run { fs.invalidate(); Response.json(200, "{\"ok\":true}") }
         return Response.json(400, "{\"error\":" + Json.str(error) + "}")
+    }
+
+    /** GET lists the links; POST ?path=&days= makes one; DELETE ?token= removes one. */
+    private fun shares(req: Request, shares: Shares): Response {
+        if (req.method == "GET") {
+            return Response.json(200, "{\"shares\":[" + shares.list().joinToString(",") { shareJson(shares, it) } + "]}")
+        }
+        if (req.method != "POST" && req.method != "DELETE") return Response.text(405, "method not allowed\n")
+        if (req.header("x-nassaver") == null) return Response.json(403, "{\"error\":\"forbidden\"}")
+        if (req.method == "DELETE") {
+            return if (shares.delete(req.query["token"].orEmpty())) Response.json(200, "{\"ok\":true}")
+            else Response.json(404, "{\"error\":\"no such link\"}")
+        }
+        val days = req.query["days"].orEmpty().ifEmpty { "0" }.toIntOrNull()
+        if (days == null || days < 0 || days > Shares.MAX_DAYS) return Response.json(400, "{\"error\":\"days must be 0 to ${Shares.MAX_DAYS}\"}")
+        val share = shares.create(req.query["path"].orEmpty(), days)
+            ?: return Response.json(400, "{\"error\":\"only a file can get a link\"}")
+        return Response.json(201, shareJson(shares, share))
+    }
+
+    private fun shareJson(shares: Shares, s: Shares.Share): String {
+        val name = File(s.file).name
+        val file = shares.fileOf(s)
+        return "{\"token\":" + Json.str(s.token) +
+            ",\"url\":" + Json.str(Shares.PREFIX + s.token + "/" + Http.encodePath(name)) +
+            ",\"name\":" + Json.str(name) +
+            ",\"path\":" + (shares.pathOf(s)?.let(Json::str) ?: "null") +
+            ",\"size\":" + (file?.length() ?: 0) +
+            ",\"missing\":" + (file == null) +
+            ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + "}"
     }
 
     private fun list(path: String): Response {

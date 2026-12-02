@@ -10,6 +10,7 @@ import com.qcenaman.nassaver.core.auth.Auth
 import com.qcenaman.nassaver.core.fs.Drive
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.DriveProvider
+import com.qcenaman.nassaver.core.share.Shares
 import android.content.ComponentName
 import android.content.Intent
 import java.net.DatagramPacket
@@ -46,6 +47,17 @@ class PrefsDriveNames(ctx: Context) : DriveNames.Store {
     override fun save(names: Map<String, String>) {
         val e = prefs.edit().clear()
         names.forEach { (k, v) -> e.putString(k, v) }
+        e.commit()
+    }
+}
+
+/** Share links, kept in private app preferences. */
+class PrefsShares(ctx: Context) : Shares.Store {
+    private val prefs = ctx.getSharedPreferences("shares", Context.MODE_PRIVATE)
+    override fun load(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+    override fun save(shares: Map<String, String>) {
+        val e = prefs.edit().clear()
+        shares.forEach { (k, v) -> e.putString(k, v) }
         e.commit()
     }
 }

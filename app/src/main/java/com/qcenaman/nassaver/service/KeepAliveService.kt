@@ -30,6 +30,7 @@ import com.qcenaman.nassaver.core.dav.WebDav
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.http.HttpServer
+import com.qcenaman.nassaver.core.share.Shares
 import com.qcenaman.nassaver.ui.MainActivity
 import java.io.File
 import java.util.concurrent.Executors
@@ -47,6 +48,8 @@ class KeepAliveService : Service() {
     private lateinit var auth: Auth
     private lateinit var fs: VirtualFs
     private lateinit var server: HttpServer
+    private lateinit var publicServer: HttpServer
+    private lateinit var shares: Shares
     private lateinit var vpnWatch: VpnWatch
     private var nsd: Nsd? = null
     private var executor: ScheduledExecutorService? = null
@@ -104,16 +107,21 @@ class KeepAliveService : Service() {
         goForeground()
         acquireLocks()
         registerReceivers()
+        shares = Shares(fs, PrefsShares(this), log = { log.add(it) })
         val router = Router(
             auth = auth,
             dav = WebDav(fs, log = { log.add(it) }),
-            api = Api(fs, Wakers.get(this), driveNames),
+            api = Api(fs, Wakers.get(this), driveNames, shares),
             page = { webPage },
             status = { StatusPage.render("NasSaver status", summary(), log.tail(300).asReversed()) },
             log = { log.add(it) },
+            shares = shares,
         )
         server = HttpServer(PORT, router::handle, onError = { log.add(it) })
         server.start()
+        // Only this TV can reach it; a tunnel to the internet points here, so only share links get out.
+        publicServer = HttpServer(PUBLIC_PORT, router::handlePublic, threads = 8, onError = { log.add(it) }, host = "127.0.0.1")
+        publicServer.start()
         nsd = Nsd(this, PORT).also { it.start() }
         current = this
         Watchdog.schedule(this)
@@ -138,6 +146,7 @@ class KeepAliveService : Service() {
         executor?.shutdownNow()
         nsd?.stop()
         server.stop()
+        publicServer.stop()
         runCatching { unregisterReceiver(events) }
         runCatching { unregisterReceiver(media) }
         runCatching { wakeLock?.release() }
@@ -167,6 +176,8 @@ class KeepAliveService : Service() {
             "Tailscale" to when (vpnWatch.connected) { true -> "connected"; false -> "reconnecting"; null -> "checking" },
             "Wake PC" to (Wakers.get(this).mac ?: "no computer saved"),
             "Server" to if (server.isRunning) "listening on port $PORT" else "NOT running",
+            "Share links" to "${runCatching { shares.list().size }.getOrDefault(0)} active; share-only listener " +
+                if (publicServer.isRunning) "on 127.0.0.1:$PUBLIC_PORT" else "NOT running",
         )
     }
 
@@ -217,6 +228,7 @@ class KeepAliveService : Service() {
         if (wakeLock?.isHeld == false) wakeLock?.acquire()
         if (wifiLock?.isHeld == false) wifiLock?.acquire()
         if (!server.isRunning && server.start()) log.add("server restarted")
+        if (!publicServer.isRunning && publicServer.start()) log.add("share-only listener restarted")
         vpnWatch.tick()
         standby.fix()?.let { if (standby.canWrite() || ticks % 60 == 0) log.add(it) }
         // Only what matters goes in the log: late ticks, plus one "alive" line an hour.
@@ -289,6 +301,7 @@ class KeepAliveService : Service() {
 
     companion object {
         const val PORT = 8080
+        const val PUBLIC_PORT = 8081
         const val EXTRA_REASON = "reason"
         private const val CHANNEL = "server"
         private const val NOTIFICATION_ID = 1

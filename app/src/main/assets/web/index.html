@@ -68,6 +68,15 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .dialog .folders div{padding:9px 16px;cursor:pointer}
 .dialog .folders div:hover{background:var(--hover)}
 .dialog .act{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px}
+.dialog .share{padding:4px 16px 8px}
+.dialog .share select,.dialog .share input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.dialog .share input{width:100%;box-sizing:border-box;margin-top:8px}
+.dialog .links{overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);min-height:120px}
+.dialog .links>.muted{padding:14px 16px}
+.dialog .link{display:flex;gap:8px;align-items:center;padding:9px 16px;border-bottom:1px solid var(--line)}
+.dialog .link .txt{flex:1;min-width:0}
+.dialog .link .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dialog .link .sub{font-size:12px;color:var(--muted)}
 .uploads{position:fixed;right:16px;bottom:16px;z-index:25;width:min(360px,calc(100vw - 32px));background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.25);padding:10px 12px;font-size:13px}
 .uploads .u{margin:6px 0}.uploads .u .bar{margin-top:3px}
 .drop{position:fixed;inset:0;z-index:35;background:color-mix(in srgb,var(--accent) 25%,transparent);border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;font-size:22px;font-weight:600;pointer-events:none}
@@ -87,6 +96,7 @@ footer a{color:var(--muted)}
 <header><div class="top">
   <div class="logo" onclick="go('/')">💽 NasSaver</div>
   <form class="search" onsubmit="event.preventDefault();doSearch()"><input id="q" type="search" placeholder="Search this folder…" autocomplete="off"></form>
+  <button class="btn" title="Share links: files anyone with the link can download" onclick="showLinks()">🔗 Links</button>
   <button class="btn primary" onclick="wakePc()">⏻ Wake PC</button>
   <button class="btn" title="Change which computer to wake" onclick="wakePc(true)">✎</button>
 </div></header>
@@ -249,6 +259,7 @@ function openMenu(ev, e, p, items, isSearch){
   add(e.dir ? 'Open' : 'Open / play', () => open(e, p, items, isSearch));
   if (isSearch) add('Show in folder', () => go(parentOf(p)));
   if (!e.dir) add('Download', () => download(p));
+  if (!e.dir) add('Share link', () => shareFile(p));
   add('Rename', () => rename(p));
   add('Move', () => moveItems([p]));
   add('Delete', () => deleteItems([p]));
@@ -257,6 +268,59 @@ function openMenu(ev, e, p, items, isSearch){
   m.style.left = Math.max(8, Math.min(ev.clientX - r.width, innerWidth - r.width - 8)) + 'px';
   m.style.top = Math.max(8, Math.min(ev.clientY, innerHeight - r.height - 8)) + 'px';
   ev.stopPropagation();
+}
+
+async function sharesReq(method, params){ const r = await fetch('/api/shares?' + new URLSearchParams(params || {}), {method, headers:{'X-NasSaver':'1'}}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
+const shareUrl = s => location.origin + s.url;
+const expiryText = s => s.expires ? 'works until ' + date(s.expires) : 'never expires';
+function copyText(text){
+  const ok = () => toast('Link copied'), bad = () => toast('Could not copy. Select the link and copy it yourself.', true);
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(ok, bad);
+  const i = document.createElement('input'); i.value = text; document.body.append(i); i.select();
+  let done = false; try { done = document.execCommand('copy'); } catch (e) {} i.remove(); done ? ok() : bad();
+}
+function dialog(html){ const d = document.createElement('div'); d.className = 'dialog'; d.innerHTML = '<div class="box">' + html + '</div>'; document.body.append(d); return d; }
+function shareFile(p){
+  const d = dialog(`<h3>Share link for "${esc(baseName(p))}"</h3><div class="where">Anyone who has the link can download this one file, without the login.</div><div class="share"><label>Link works for <select><option value="0">ever</option><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label><input class="url" readonly hidden></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="ok">Create link</button></div>`);
+  let made = null;
+  d.onclick = async ev => {
+    const a = ev.target.dataset && ev.target.dataset.a;
+    if (a === 'cancel' || ev.target === d) return d.remove();
+    if (a !== 'ok') return;
+    if (made) return copyText(shareUrl(made));
+    try {
+      made = await sharesReq('POST', {path: p, days: d.querySelector('select').value});
+      const u = d.querySelector('.url'); u.value = shareUrl(made); u.hidden = false; u.select();
+      d.querySelector('label').hidden = true; d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.';
+      ev.target.textContent = 'Copy link';
+    } catch (e) { toast(e.message, true); }
+  };
+}
+function showLinks(){
+  const d = dialog(`<h3>Share links</h3><div class="where">Each link downloads one file without the login. Make one from a file's menu: Share link.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
+  const f = d.querySelector('.links');
+  const show = async () => {
+    f.innerHTML = '<div class="muted">Loading…</div>';
+    try {
+      const j = await sharesReq('GET'); f.innerHTML = '';
+      if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
+      j.shares.forEach(s => {
+        const r = document.createElement('div'); r.className = 'link';
+        r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">Copy</button><button class="btn danger">Delete</button>';
+        r.querySelector('.nm').textContent = s.name; r.querySelector('.nm').title = s.path || s.name;
+        r.querySelector('.sub').textContent = (s.missing ? 'file missing or drive not connected' : size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + expiryText(s);
+        const [copy, del] = r.querySelectorAll('button');
+        copy.onclick = () => copyText(shareUrl(s));
+        del.onclick = async () => {
+          if (!confirm('Delete the link for "' + s.name + '"? The file itself stays.')) return;
+          try { await sharesReq('DELETE', {token: s.token}); toast('Link deleted'); show(); } catch (e) { toast(e.message, true); }
+        };
+        f.append(r);
+      });
+    } catch (e) { f.innerHTML = ''; toast(e.message, true); }
+  };
+  d.onclick = ev => { if (ev.target === d || (ev.target.dataset && ev.target.dataset.a === 'cancel')) d.remove(); };
+  show();
 }
 
 const validName = n => n && !/[\/\\]/.test(n) && n !== '.' && n !== '..';

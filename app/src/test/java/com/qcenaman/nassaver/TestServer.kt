@@ -9,6 +9,7 @@ import com.qcenaman.nassaver.core.fs.Drive
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.http.HttpServer
+import com.qcenaman.nassaver.core.share.Shares
 import java.io.File
 import java.io.InputStream
 import java.net.Socket
@@ -38,14 +39,29 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
     }
     private val driveNames = DriveNames({ listOf(Drive("Drive A", driveA), Drive("Drive B", driveB)) }, nameStore)
     private val fs = VirtualFs(driveNames, cacheMs = 0)
+    val shareStore = object : Shares.Store {
+        var saved: Map<String, String> = emptyMap()
+        override fun load() = saved
+        override fun save(shares: Map<String, String>) { saved = shares }
+    }
+    /** The clock share links go by; move it forward to make links expire. */
+    @Volatile var clock = 1_000_000L
+    private val shares = Shares(fs, shareStore, now = { clock })
     private val router = Router(
-        auth, WebDav(fs, log = { synchronized(logLines) { logLines += it } }), Api(fs, PcWaker(macStore) { packets += it; 1 }, driveNames),
+        auth, WebDav(fs, log = { synchronized(logLines) { logLines += it } }), Api(fs, PcWaker(macStore) { packets += it; 1 }, driveNames, shares),
         page = { "<html>ui</html>".toByteArray() }, status = { "<html>status</html>" },
+        shares = shares,
     )
     private val server = HttpServer(0, router::handle).also { check(it.start()) }
+    private val publicServer = HttpServer(0, router::handlePublic, host = "127.0.0.1").also { check(it.start()) }
     val port get() = server.boundPort
+    /** The share-only listener. */
+    val publicPort get() = publicServer.boundPort
 
-    override fun close() = server.stop()
+    override fun close() {
+        server.stop()
+        publicServer.stop()
+    }
 
     data class Resp(val status: Int, val headers: Map<String, String>, val body: ByteArray) {
         val text get() = body.decodeToString()
@@ -58,6 +74,7 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
         body: ByteArray? = null,
         headers: Map<String, String> = emptyMap(),
         login: Boolean = true,
+        port: Int = this.port,
     ): Resp = Socket("127.0.0.1", port).use { s ->
         val sb = StringBuilder("$method $path HTTP/1.1\r\nHost: tv\r\nConnection: close\r\n")
         if (login) sb.append("Authorization: ").append(basic(USER, PASS)).append("\r\n")

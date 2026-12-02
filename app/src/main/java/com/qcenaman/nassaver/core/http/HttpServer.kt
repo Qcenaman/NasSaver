@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -20,6 +21,8 @@ class HttpServer(
     private val handler: (Request) -> Response,
     private val threads: Int = 24,
     private val onError: (String) -> Unit = {},
+    /** Address to listen on; null for every network. */
+    private val host: String? = null,
 ) {
     @Volatile private var socket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
@@ -33,7 +36,7 @@ class HttpServer(
         if (isRunning) return true
         stop()
         return try {
-            val s = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port)) }
+            val s = ServerSocket().apply { reuseAddress = true; bind(if (host != null) InetSocketAddress(InetAddress.getByName(host), port) else InetSocketAddress(port)) }
             val w = Executors.newFixedThreadPool(threads)
             socket = s
             workers = w
