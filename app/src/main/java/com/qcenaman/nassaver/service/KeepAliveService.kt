@@ -111,7 +111,7 @@ class KeepAliveService : Service() {
         val router = Router(
             auth = auth,
             dav = WebDav(fs, log = { log.add(it) }),
-            api = Api(fs, Wakers.get(this), driveNames, shares),
+            api = Api(fs, Wakers.get(this), driveNames, shares, PublicTunnel::url),
             page = { webPage },
             status = { StatusPage.render("NasSaver status", summary(), log.tail(300).asReversed()) },
             log = { log.add(it) },
@@ -122,6 +122,7 @@ class KeepAliveService : Service() {
         // Only this TV can reach it; a tunnel to the internet points here, so only share links get out.
         publicServer = HttpServer(PUBLIC_PORT, router::handlePublic, threads = 8, onError = { log.add(it) }, host = "127.0.0.1")
         publicServer.start()
+        PublicTunnel.start(this, PUBLIC_PORT)
         nsd = Nsd(this, PORT).also { it.start() }
         current = this
         Watchdog.schedule(this)
@@ -178,6 +179,7 @@ class KeepAliveService : Service() {
             "Server" to if (server.isRunning) "listening on port $PORT" else "NOT running",
             "Share links" to "${runCatching { shares.list().size }.getOrDefault(0)} active; share-only listener " +
                 if (publicServer.isRunning) "on 127.0.0.1:$PUBLIC_PORT" else "NOT running",
+            "Public address" to PublicTunnel.state.describe(),
         )
     }
 

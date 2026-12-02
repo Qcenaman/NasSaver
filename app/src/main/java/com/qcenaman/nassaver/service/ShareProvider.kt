@@ -17,6 +17,7 @@ import java.io.File
  *     content call --uri content://com.qcenaman.nassaver.shares --method list
  *     content call --uri content://com.qcenaman.nassaver.shares --method delete --arg <token>
  *     content call --uri content://com.qcenaman.nassaver.shares --method drives
+ *     content call --uri content://com.qcenaman.nassaver.shares --method public
  */
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
@@ -37,6 +38,8 @@ class ShareProvider : ContentProvider() {
                     out.putString("error", "only a file on a shared drive can get a link; days is 0 (for ever) to ${Shares.MAX_DAYS}")
                 } else {
                     out.putString("url", Shares.urlOf(share))
+                    // The address to hand out; empty while the public address is not up.
+                    out.putString("link", PublicTunnel.url()?.let { it + Shares.urlOf(share) }.orEmpty())
                     out.putString("token", share.token)
                     out.putLong("expires", share.expires)
                 }
@@ -48,7 +51,10 @@ class ShareProvider : ContentProvider() {
             "drives" -> ShareLinks.fs(ctx).drives().forEachIndexed { i, d ->
                 out.putString("drive$i", "${d.name} = ${d.root.path} (free ${d.root.usableSpace / (1024 * 1024)} MB)")
             }
-            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives")
+            "public" -> PublicTunnel.state.let {
+                out.putString("status", it.status); out.putString("url", it.url); out.putString("login", it.login); out.putString("error", it.error)
+            }
+            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives, public")
         }
         return out
     }

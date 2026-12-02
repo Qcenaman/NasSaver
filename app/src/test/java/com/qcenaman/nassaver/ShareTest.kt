@@ -119,7 +119,7 @@ class ShareTest {
         assertEquals(400, s.req("POST", "/api/shares?path=/Drive%20A/../a.bin", headers = page).status)
         assertEquals(400, s.req("POST", "/api/shares?path=/Drive%20A/a.bin&days=-1", headers = page).status)
         assertEquals(400, s.req("POST", "/api/shares?path=/Drive%20A/a.bin&days=x", headers = page).status)
-        assertEquals("{\"shares\":[]}", s.req("GET", "/api/shares").text)
+        assertEquals("{\"public\":null,\"shares\":[]}", s.req("GET", "/api/shares").text)
 
         val first = field(s.link("/Drive%20A/a.bin"), "token")
         val second = field(s.link("/Drive%20A/a.bin"), "token")
