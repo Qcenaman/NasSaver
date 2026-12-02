@@ -39,11 +39,7 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
     }
     private val driveNames = DriveNames({ listOf(Drive("Drive A", driveA), Drive("Drive B", driveB)) }, nameStore)
     private val fs = VirtualFs(driveNames, cacheMs = 0)
-    val shareStore = object : Shares.Store {
-        var saved: Map<String, String> = emptyMap()
-        override fun load() = saved
-        override fun save(shares: Map<String, String>) { saved = shares }
-    }
+    val shareStore = MemoryShares()
     /** The clock share links go by; move it forward to make links expire. */
     @Volatile var clock = 1_000_000L
     private val shares = Shares(fs, shareStore, now = { clock })
@@ -84,6 +80,12 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
         s.getOutputStream().write(sb.toString().toByteArray())
         body?.let { s.getOutputStream().write(it) }
         parse(s.getInputStream().readBytes())
+    }
+
+    class MemoryShares : Shares.Store {
+        @Volatile var saved: Map<String, String> = emptyMap()
+        override fun load() = saved
+        override fun save(shares: Map<String, String>) { saved = shares }
     }
 
     companion object {
