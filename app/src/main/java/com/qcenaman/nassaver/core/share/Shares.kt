@@ -99,7 +99,7 @@ class Shares(
     fun pathOf(share: Share): String? {
         val f = File(share.file).absoluteFile.normalize()
         val drive = fs.drives().firstOrNull { FileOps.isInside(f, it.root) } ?: return null
-        val rel = f.path.removePrefix(drive.root.absoluteFile.normalize().path).trim('/')
+        val rel = f.path.removePrefix(drive.root.absoluteFile.normalize().path).trim(File.separatorChar).replace(File.separatorChar, '/')
         return "/" + drive.name + if (rel.isEmpty()) "" else "/$rel"
     }
 

@@ -93,7 +93,7 @@ object FileOps {
     fun isInside(child: File, parent: File): Boolean {
         val c = child.absoluteFile.normalize().path
         val p = parent.absoluteFile.normalize().path
-        return c == p || c.startsWith(p.trimEnd('/') + "/")
+        return c == p || c.startsWith(p.trimEnd(File.separatorChar) + File.separator)
     }
 }
 
