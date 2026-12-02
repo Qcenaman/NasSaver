@@ -166,6 +166,7 @@ class ShareTest {
         val restarted = Shares(fs, store)
         assertEquals(listOf(share), restarted.list())
         driveName = "Stick"
+        fs.invalidate() // as renaming a drive does
         assertEquals("/Stick/a.bin", restarted.pathOf(share))
         assertEquals(File(root, "a.bin").absoluteFile, restarted.fileOf(share)!!.absoluteFile)
         assertTrue(restarted.delete(share.token))
