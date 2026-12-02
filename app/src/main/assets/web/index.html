@@ -271,7 +271,8 @@ function openMenu(ev, e, p, items, isSearch){
 }
 
 async function sharesReq(method, params){ const r = await fetch('/api/shares?' + new URLSearchParams(params || {}), {method, headers:{'X-NasSaver':'1'}}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
-const shareUrl = s => location.origin + s.url;
+const shareUrl = s => s.link || (location.origin + s.url);
+const HOME_ONLY = 'The public address is not up right now: links only open at home or over Tailscale.';
 const expiryText = s => s.expires ? 'works until ' + date(s.expires) : 'never expires';
 function copyText(text){
   const ok = () => toast('Link copied'), bad = () => toast('Could not copy. Select the link and copy it yourself.', true);
@@ -291,7 +292,7 @@ function shareFile(p){
     try {
       made = await sharesReq('POST', {path: p, days: d.querySelector('select').value});
       const u = d.querySelector('.url'); u.value = shareUrl(made); u.hidden = false; u.select();
-      d.querySelector('label').hidden = true; d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.';
+      d.querySelector('label').hidden = true; d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.' + (made.link ? '' : ' ' + HOME_ONLY);
       ev.target.textContent = 'Copy link';
     } catch (e) { toast(e.message, true); }
   };
@@ -303,6 +304,7 @@ function showLinks(){
     f.innerHTML = '<div class="muted">Loading…</div>';
     try {
       const j = await sharesReq('GET'); f.innerHTML = '';
+      d.querySelector('.where').textContent = j.public ? 'Each link downloads one file without the login, from anywhere: ' + j.public : HOME_ONLY;
       if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
       j.shares.forEach(s => {
         const r = document.createElement('div'); r.className = 'link';

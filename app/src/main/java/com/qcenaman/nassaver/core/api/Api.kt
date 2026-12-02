@@ -17,6 +17,8 @@ class Api(
     private val waker: PcWaker? = null,
     private val driveNames: DriveNames? = null,
     private val shares: Shares? = null,
+    /** The public "https://…" address share links have right now, if any. */
+    private val publicUrl: () -> String? = { null },
     private val searchLimit: Int = 300,
     private val searchBudgetMs: Long = 8000,
     private val now: () -> Long = System::currentTimeMillis,
@@ -58,7 +60,11 @@ class Api(
     /** GET lists the links; POST ?path=&days= makes one; DELETE ?token= removes one. */
     private fun shares(req: Request, shares: Shares): Response {
         if (req.method == "GET") {
-            return Response.json(200, "{\"shares\":[" + shares.list().joinToString(",") { shareJson(shares, it) } + "]}")
+            return Response.json(
+                200,
+                "{\"public\":" + (publicUrl()?.let(Json::str) ?: "null") +
+                    ",\"shares\":[" + shares.list().joinToString(",") { shareJson(shares, it) } + "]}",
+            )
         }
         if (req.method != "POST" && req.method != "DELETE") return Response.text(405, "method not allowed\n")
         if (req.header("x-nassaver") == null) return Response.json(403, "{\"error\":\"forbidden\"}")
@@ -78,6 +84,7 @@ class Api(
         val file = shares.fileOf(s)
         return "{\"token\":" + Json.str(s.token) +
             ",\"url\":" + Json.str(Shares.urlOf(s)) +
+            ",\"link\":" + (publicUrl()?.let { Json.str(it + Shares.urlOf(s)) } ?: "null") +
             ",\"name\":" + Json.str(name) +
             ",\"path\":" + (shares.pathOf(s)?.let(Json::str) ?: "null") +
             ",\"size\":" + (file?.length() ?: 0) +
