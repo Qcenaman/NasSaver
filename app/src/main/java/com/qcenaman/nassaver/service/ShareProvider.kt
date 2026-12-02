@@ -1,0 +1,61 @@
+package com.qcenaman.nassaver.service
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
+import android.os.Process
+import com.qcenaman.nassaver.core.share.Shares
+import java.io.File
+
+/**
+ * Share links from the ADB shell, without the login; every other caller is refused.
+ *
+ *     content call --uri content://com.qcenaman.nassaver.shares --method create --arg /storage/emulated/0/a.zip [--extra days:i:7]
+ *     content call --uri content://com.qcenaman.nassaver.shares --method list
+ *     content call --uri content://com.qcenaman.nassaver.shares --method delete --arg <token>
+ *     content call --uri content://com.qcenaman.nassaver.shares --method drives
+ */
+class ShareProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val uid = Binder.getCallingUid()
+        if (uid != Process.SHELL_UID && uid != Process.ROOT_UID) throw SecurityException("only the ADB shell may manage share links")
+        val ctx = context ?: throw IllegalStateException("no context")
+        val shares = ShareLinks.get(ctx)
+        val out = Bundle()
+        when (method) {
+            "create" -> {
+                val days = extras?.getInt("days", 0) ?: 0
+                val path = arg.orEmpty()
+                // A path as the web page shows it ("/TV storage/a.zip"), or the real one ("/storage/emulated/0/a.zip").
+                val share = if (days !in 0..Shares.MAX_DAYS) null else shares.create(path, days) ?: shares.createForFile(File(path), days)
+                if (share == null) {
+                    out.putString("error", "only a file on a shared drive can get a link; days is 0 (for ever) to ${Shares.MAX_DAYS}")
+                } else {
+                    out.putString("url", Shares.urlOf(share))
+                    out.putString("token", share.token)
+                    out.putLong("expires", share.expires)
+                }
+            }
+            "list" -> shares.list().forEachIndexed { i, s ->
+                out.putString("link$i", "${Shares.urlOf(s)} downloads=${s.downloads} expires=${s.expires} file=${s.file}")
+            }
+            "delete" -> out.putBoolean("deleted", shares.delete(arg.orEmpty()))
+            "drives" -> ShareLinks.fs(ctx).drives().forEachIndexed { i, d ->
+                out.putString("drive$i", "${d.name} = ${d.root.path} (free ${d.root.usableSpace / (1024 * 1024)} MB)")
+            }
+            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives")
+        }
+        return out
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
