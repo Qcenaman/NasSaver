@@ -4,6 +4,7 @@ import com.qcenaman.nassaver.core.dav.WebDav
 import com.qcenaman.nassaver.core.fs.FileOps
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
+import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
 import java.io.File
@@ -54,16 +55,23 @@ class Shares(
     private fun expired(s: Share) = s.expires != 0L && s.expires <= now()
 
     /** Makes a link for the file at virtual [path], valid for [days] (0 = for ever); null when that is not a file. */
-    @Synchronized
     fun create(path: String, days: Int): Share? {
         val node = fs.resolve(path) as? Node.Item ?: return null
-        if (!node.file.isFile || FileOps.isHidden(node.file.name)) return null
+        return createForFile(node.file, days)
+    }
+
+    /** The same for a real path on a connected drive ("/storage/1A2B-3C4D/a.zip"). */
+    @Synchronized
+    fun createForFile(file: File, days: Int): Share? {
+        val f = file.absoluteFile.normalize()
+        if (days < 0 || days > MAX_DAYS || !f.isFile || FileOps.isHidden(f.name)) return null
+        if (fs.drives().none { FileOps.isInside(f, it.root) }) return null
         val t = now()
         val token = ByteArray(TOKEN_BYTES).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        val share = Share(token, node.file.absolutePath, t, if (days > 0) t + days * DAY_MS else 0L, 0)
+        val share = Share(token, f.path, t, if (days > 0) t + days * DAY_MS else 0L, 0)
         all()[token] = share
         persist()
-        log("share link created for ${node.path}" + if (days > 0) " ($days days)" else "")
+        log("share link created for ${f.name}" + if (days > 0) " ($days days)" else "")
         return share
     }
 
@@ -148,6 +156,9 @@ class Shares(
 
     companion object {
         const val PREFIX = "/s/"
+
+        /** The link's path on this server: "/s/<token>/<file name>". */
+        fun urlOf(share: Share) = PREFIX + share.token + "/" + Http.encodePath(File(share.file).name)
         const val MAX_DAYS = 3650
         private const val TOKEN_BYTES = 16
         private const val DAY_MS = 24L * 60 * 60 * 1000

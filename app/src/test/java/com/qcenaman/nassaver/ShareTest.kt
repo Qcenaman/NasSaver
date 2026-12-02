@@ -173,6 +173,22 @@ class ShareTest {
         assertTrue(Shares(fs, store).list().isEmpty())
     }
 
+    @Test fun linkForARealPathOnlyInsideADrive() {
+        val root = tmp.newFolder("drive")
+        val inside = File(root, "sub/a.bin").apply { parentFile!!.mkdirs(); writeText("x") }
+        val outside = tmp.newFile("outside.bin")
+        val store = TestServer.MemoryShares()
+        val shares = Shares(VirtualFs({ listOf(Drive("USB", root)) }, cacheMs = 0), store)
+        val share = shares.createForFile(inside, 0)!!
+        assertEquals("/s/${share.token}/a.bin", Shares.urlOf(share))
+        assertEquals("/USB/sub/a.bin", shares.pathOf(share))
+        assertNull(shares.createForFile(outside, 0))
+        assertNull(shares.createForFile(File(root, "sub/../../outside.bin"), 0))
+        assertNull(shares.createForFile(File(root, "sub"), 0))
+        assertNull(shares.createForFile(inside, -1))
+        assertEquals(1, store.saved.size)
+    }
+
     @Test fun fileOutsideEveryDriveIsNeverServed() {
         val root = tmp.newFolder("drive")
         val outside = tmp.newFile("outside.txt").apply { writeText("private") }

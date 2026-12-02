@@ -10,6 +10,7 @@ import com.qcenaman.nassaver.core.auth.Auth
 import com.qcenaman.nassaver.core.fs.Drive
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.DriveProvider
+import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.share.Shares
 import android.content.ComponentName
 import android.content.Intent
@@ -59,6 +60,20 @@ class PrefsShares(ctx: Context) : Shares.Store {
         val e = prefs.edit().clear()
         shares.forEach { (k, v) -> e.putString(k, v) }
         e.commit()
+    }
+}
+
+/** The one set of share links, used by the server and by [ShareProvider]. */
+object ShareLinks {
+    @Volatile private var shares: Shares? = null
+    @Volatile private var drives: VirtualFs? = null
+
+    fun fs(ctx: Context): VirtualFs = drives ?: synchronized(this) {
+        drives ?: VirtualFs(DriveNames(AndroidDrives(ctx.applicationContext), PrefsDriveNames(ctx.applicationContext))).also { drives = it }
+    }
+
+    fun get(ctx: Context): Shares = shares ?: synchronized(this) {
+        shares ?: Shares(fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) }).also { shares = it }
     }
 }
 

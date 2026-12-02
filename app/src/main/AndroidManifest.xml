@@ -46,6 +46,13 @@
                 android:value="Home network file server (WebDAV) for the drives plugged into the TV, reachable while the TV is in standby" />
         </service>
 
+        <!-- Share links from the ADB shell only; ShareProvider refuses every other caller. -->
+        <provider
+            android:name=".service.ShareProvider"
+            android:authorities="com.qcenaman.nassaver.shares"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <receiver
             android:name=".service.BootReceiver"
             android:exported="true">

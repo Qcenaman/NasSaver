@@ -5,7 +5,6 @@ import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.FileOps
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
-import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
 import com.qcenaman.nassaver.core.share.Shares
@@ -78,7 +77,7 @@ class Api(
         val name = File(s.file).name
         val file = shares.fileOf(s)
         return "{\"token\":" + Json.str(s.token) +
-            ",\"url\":" + Json.str(Shares.PREFIX + s.token + "/" + Http.encodePath(name)) +
+            ",\"url\":" + Json.str(Shares.urlOf(s)) +
             ",\"name\":" + Json.str(name) +
             ",\"path\":" + (shares.pathOf(s)?.let(Json::str) ?: "null") +
             ",\"size\":" + (file?.length() ?: 0) +

@@ -107,7 +107,7 @@ class KeepAliveService : Service() {
         goForeground()
         acquireLocks()
         registerReceivers()
-        shares = Shares(fs, PrefsShares(this), log = { log.add(it) })
+        shares = ShareLinks.get(this)
         val router = Router(
             auth = auth,
             dav = WebDav(fs, log = { log.add(it) }),
