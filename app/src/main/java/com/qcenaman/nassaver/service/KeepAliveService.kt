@@ -130,6 +130,8 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start is a chance to get back into the foreground: a server Android sees as background gets frozen.
+        runCatching { goForeground() }.onFailure { log.add("could not go to the foreground: ${it.javaClass.simpleName} ${it.message}") }
         if (!announced) {
             announced = true
             reason = intent?.getStringExtra(EXTRA_REASON) ?: "restarted by Android"
