@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import com.qcenaman.nassaver.core.share.Shares
+import com.qcenaman.nassaver.core.share.Spaces
 import java.io.File
 
 /**
@@ -18,6 +19,12 @@ import java.io.File
  *     content call --uri content://com.qcenaman.nassaver.shares --method delete --arg <token>
  *     content call --uri content://com.qcenaman.nassaver.shares --method drives
  *     content call --uri content://com.qcenaman.nassaver.shares --method public
+ *
+ * Private folders (a link that opens one folder; limit 100 to 5120 MB, 5120 by default):
+ *
+ *     content call --uri content://com.qcenaman.nassaver.shares --method folder --arg /storage/X/Shared/ana [--extra name:s:Ana] [--extra mb:i:5120]
+ *     content call --uri content://com.qcenaman.nassaver.shares --method folders
+ *     content call --uri content://com.qcenaman.nassaver.shares --method folder_delete --arg <token>
  */
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
@@ -48,13 +55,35 @@ class ShareProvider : ContentProvider() {
                 out.putString("link$i", "${Shares.urlOf(s)} downloads=${s.downloads} expires=${s.expires} file=${s.file}")
             }
             "delete" -> out.putBoolean("deleted", shares.delete(arg.orEmpty()))
+            "folder" -> {
+                val spaces = ShareLinks.spaces(ctx)
+                val dir = File(arg.orEmpty())
+                val mb = extras?.getInt("mb", 0)?.takeIf { it > 0 }?.toLong() ?: (Spaces.DEFAULT_QUOTA / Spaces.MB)
+                val space = spaces.create(extras?.getString("name").orEmpty().ifEmpty { dir.name }, dir, mb * Spaces.MB)
+                if (space == null) {
+                    out.putString("error", "the folder must be inside a shared drive (not the drive itself)")
+                } else {
+                    out.putString("url", Spaces.urlOf(space))
+                    out.putString("link", PublicTunnel.url()?.let { it + Spaces.urlOf(space) }.orEmpty())
+                    out.putString("token", space.token)
+                    out.putString("dir", space.dir)
+                    out.putLong("quota", space.quota)
+                    out.putLong("used", spaces.used(space))
+                }
+            }
+            "folders" -> ShareLinks.spaces(ctx).let { spaces ->
+                spaces.list().forEachIndexed { i, s ->
+                    out.putString("folder$i", "${Spaces.urlOf(s)} used=${spaces.used(s)} quota=${s.quota} name=${s.name} dir=${s.dir}")
+                }
+            }
+            "folder_delete" -> out.putBoolean("deleted", ShareLinks.spaces(ctx).delete(arg.orEmpty()))
             "drives" -> ShareLinks.fs(ctx).drives().forEachIndexed { i, d ->
                 out.putString("drive$i", "${d.name} = ${d.root.path} (free ${d.root.usableSpace / (1024 * 1024)} MB)")
             }
             "public" -> PublicTunnel.state.let {
                 out.putString("status", it.status); out.putString("url", it.url); out.putString("login", it.login); out.putString("error", it.error)
             }
-            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives, public")
+            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives, public, folder <dir> [name] [mb], folders, folder_delete <token>")
         }
         return out
     }

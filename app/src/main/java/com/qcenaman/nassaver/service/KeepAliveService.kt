@@ -116,6 +116,7 @@ class KeepAliveService : Service() {
             status = { StatusPage.render("NasSaver status", summary(), log.tail(300).asReversed()) },
             log = { log.add(it) },
             shares = shares,
+            spaces = ShareLinks.spaces(this),
         )
         server = HttpServer(PORT, router::handle, onError = { log.add(it) })
         server.start()

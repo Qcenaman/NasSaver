@@ -1,6 +1,7 @@
 package com.qcenaman.nassaver.service
 
 import android.content.Context
+import com.qcenaman.nassaver.core.share.Spaces
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Environment
@@ -53,8 +54,8 @@ class PrefsDriveNames(ctx: Context) : DriveNames.Store {
 }
 
 /** Share links, kept in private app preferences. */
-class PrefsShares(ctx: Context) : Shares.Store {
-    private val prefs = ctx.getSharedPreferences("shares", Context.MODE_PRIVATE)
+class PrefsShares(ctx: Context, name: String = "shares") : Shares.Store {
+    private val prefs = ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
     override fun load(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
     override fun save(shares: Map<String, String>) {
         val e = prefs.edit().clear()
@@ -67,6 +68,7 @@ class PrefsShares(ctx: Context) : Shares.Store {
 object ShareLinks {
     @Volatile private var shares: Shares? = null
     @Volatile private var drives: VirtualFs? = null
+    @Volatile private var folders: Spaces? = null
 
     fun fs(ctx: Context): VirtualFs = drives ?: synchronized(this) {
         drives ?: VirtualFs(DriveNames(AndroidDrives(ctx.applicationContext), PrefsDriveNames(ctx.applicationContext))).also { drives = it }
@@ -74,6 +76,11 @@ object ShareLinks {
 
     fun get(ctx: Context): Shares = shares ?: synchronized(this) {
         shares ?: Shares(fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) }).also { shares = it }
+    }
+
+    /** The private folders, used by the server and by [ShareProvider]. */
+    fun spaces(ctx: Context): Spaces = folders ?: synchronized(this) {
+        folders ?: Spaces(fs(ctx), PrefsShares(ctx.applicationContext, "spaces"), log = { Logs.get(ctx.applicationContext).add(it) }).also { folders = it }
     }
 }
 

@@ -7,11 +7,13 @@ import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
 import com.qcenaman.nassaver.core.share.Shares
+import com.qcenaman.nassaver.core.share.Spaces
 
 /**
  * "/" web page, "/dav/" WebDAV, "/api/" JSON for the page, "/status", "/health".
  * Until a login exists only the setup page works; after that everything but /health needs the login.
- * "/s/<token>" is the one public route: a share link sends its single file without the login.
+ * "/s/<token>" and "/f/<token>/" are the public routes: a share link sends its single file, a private folder link
+ * opens that one folder, without the login.
  */
 class Router(
     private val auth: Auth,
@@ -21,11 +23,13 @@ class Router(
     private val status: () -> String,
     private val log: (String) -> Unit = {},
     private val shares: Shares? = null,
+    private val spaces: Spaces? = null,
 ) {
     fun handle(req: Request): Response {
         val p = req.path
         if (p == "/health") return Response.text(200, "ok\n")
         if (shares != null && p.startsWith(Shares.PREFIX)) return shares.serve(req, p.removePrefix(Shares.PREFIX))
+        if (spaces != null && p.startsWith(Spaces.PREFIX)) return spaces.serve(req, p.removePrefix(Spaces.PREFIX))
         if (!auth.isConfigured) return setupOnly(req)
 
         when (auth.check(req.header("authorization"), req.remote)) {
@@ -56,10 +60,12 @@ class Router(
         }
     }
 
-    /** For the listener the internet can reach: share links and nothing else, whatever login is sent. */
-    fun handlePublic(req: Request): Response =
-        if (shares != null && req.path.startsWith(Shares.PREFIX)) shares.serve(req, req.path.removePrefix(Shares.PREFIX))
-        else Response.text(404, "not found\n")
+    /** For the listener the internet can reach: share links and private folders, nothing else, whatever login is sent. */
+    fun handlePublic(req: Request): Response = when {
+        shares != null && req.path.startsWith(Shares.PREFIX) -> shares.serve(req, req.path.removePrefix(Shares.PREFIX))
+        spaces != null && req.path.startsWith(Spaces.PREFIX) -> spaces.serve(req, req.path.removePrefix(Spaces.PREFIX))
+        else -> Response.text(404, "not found\n")
+    }
 
     private fun setupOnly(req: Request): Response {
         val p = req.path

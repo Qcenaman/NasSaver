@@ -10,6 +10,7 @@ import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.http.HttpServer
 import com.qcenaman.nassaver.core.share.Shares
+import com.qcenaman.nassaver.core.share.Spaces
 import java.io.File
 import java.io.InputStream
 import java.net.Socket
@@ -43,10 +44,12 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
     /** The clock share links go by; move it forward to make links expire. */
     @Volatile var clock = 1_000_000L
     private val shares = Shares(fs, shareStore, now = { clock })
+    val spaces = Spaces(fs, MemoryShares(), now = { clock })
     private val router = Router(
         auth, WebDav(fs, log = { synchronized(logLines) { logLines += it } }), Api(fs, PcWaker(macStore) { packets += it; 1 }, driveNames, shares),
         page = { "<html>ui</html>".toByteArray() }, status = { "<html>status</html>" },
         shares = shares,
+        spaces = spaces,
     )
     private val server = HttpServer(0, router::handle).also { check(it.start()) }
     private val publicServer = HttpServer(0, router::handlePublic, host = "127.0.0.1").also { check(it.start()) }
