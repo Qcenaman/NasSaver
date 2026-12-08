@@ -25,6 +25,7 @@ import java.io.File
  *     content call --uri content://com.qcenaman.nassaver.shares --method folder --arg /storage/X/Shared/ana [--extra name:s:Ana] [--extra mb:i:5120]
  *     content call --uri content://com.qcenaman.nassaver.shares --method folders
  *     content call --uri content://com.qcenaman.nassaver.shares --method folder_delete --arg <token>
+ *     content call --uri content://com.qcenaman.nassaver.shares --method log [--arg <lines>]
  */
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
@@ -77,6 +78,7 @@ class ShareProvider : ContentProvider() {
                 }
             }
             "folder_delete" -> out.putBoolean("deleted", ShareLinks.spaces(ctx).delete(arg.orEmpty()))
+            "log" -> out.putString("log", Logs.get(ctx).tail(arg?.toIntOrNull()?.coerceIn(1, 300) ?: 40).joinToString("\n"))
             "drives" -> ShareLinks.fs(ctx).drives().forEachIndexed { i, d ->
                 out.putString("drive$i", "${d.name} = ${d.root.path} (free ${d.root.usableSpace / (1024 * 1024)} MB)")
             }
