@@ -12,6 +12,7 @@ import com.qcenaman.nassaver.core.fs.Drive
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.DriveProvider
 import com.qcenaman.nassaver.core.fs.VirtualFs
+import com.qcenaman.nassaver.core.share.FolderLogins
 import com.qcenaman.nassaver.core.share.Shares
 import android.content.ComponentName
 import android.content.Intent
@@ -69,6 +70,7 @@ object ShareLinks {
     @Volatile private var shares: Shares? = null
     @Volatile private var drives: VirtualFs? = null
     @Volatile private var folders: Spaces? = null
+    @Volatile private var logins: FolderLogins? = null
 
     fun fs(ctx: Context): VirtualFs = drives ?: synchronized(this) {
         drives ?: VirtualFs(DriveNames(AndroidDrives(ctx.applicationContext), PrefsDriveNames(ctx.applicationContext))).also { drives = it }
@@ -79,6 +81,12 @@ object ShareLinks {
             fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) },
             notesStore = PrefsShares(ctx.applicationContext, "share-notes"),
         ).also { shares = it }
+    }
+
+    /** The folder logins (folders on the tablet), used by the server and by [ShareProvider]. */
+    fun logins(ctx: Context): FolderLogins = logins ?: synchronized(this) {
+        logins ?: FolderLogins(PrefsShares(ctx.applicationContext, "folder-logins"), log = { Logs.get(ctx.applicationContext).add(it) })
+            .also { logins = it }
     }
 
     /** The private folders, used by the server and by [ShareProvider]. */

@@ -4,7 +4,6 @@ import com.qcenaman.nassaver.core.dav.WebDav
 import com.qcenaman.nassaver.core.fs.FileOps
 import com.qcenaman.nassaver.core.fs.Mime
 import com.qcenaman.nassaver.core.fs.VirtualFs
-import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
 import java.io.File
@@ -13,8 +12,6 @@ import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.file.Files
 import java.security.SecureRandom
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -192,65 +189,9 @@ class Spaces(
     }
 
     private fun page(space: Space, dir: File): Response {
-        val files = dir.listFiles().orEmpty().filter { it.isFile && validName(it.name) }.sortedByDescending { it.lastModified() }
-        val used = used(space)
-        val pct = if (space.quota > 0) (used * 100 / space.quota).coerceIn(0, 100) else 100
-        val day = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
-        val rows = files.joinToString("") { f ->
-            val u = Http.encodePath(f.name)
-            val type = Mime.of(f.name)
-            val thumb = when {
-                type.startsWith("image/") -> "<img src=\"$u?view\" alt=\"\" loading=\"lazy\">"
-                type.startsWith("video/") -> "<span class=\"ic\">🎬</span>"
-                else -> "<span class=\"ic\">📄</span>"
-            }
-            "<li>$thumb<div class=\"n\"><a href=\"$u?view\" target=\"_blank\" rel=\"noreferrer\">${esc(f.name)}</a>" +
-                "<small>${size(f.length())} · ${day.format(Date(f.lastModified()))}</small></div>" +
-                "<a class=\"b\" href=\"$u\" title=\"Download\">⬇</a>" +
-                "<button class=\"b\" data-n=\"${esc(f.name)}\" title=\"Delete\">✕</button></li>"
-        }
-        val title = esc(space.name) + "'s folder"
-        val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>$title</title><style>
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--bad:#dc2626}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2f37;--accent:#60a5fa;--bad:#f87171}}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}main{max-width:720px;margin:0 auto;padding:24px 16px}
-h1{font-size:22px;margin:0 0 4px}.m{color:var(--muted);margin:0 0 8px}.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:0 0 18px}
-.bar i{display:block;height:100%;background:var(--accent)}.full .bar i{background:var(--bad)}
-.up{display:block;padding:12px;border-radius:10px;background:var(--accent);color:#fff;font-weight:600;text-align:center;cursor:pointer}.up input{display:none}
-ul{list-style:none;padding:0;margin:16px 0 0}li{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin:0 0 8px}
-li img,.ic{width:56px;height:56px;border-radius:6px;object-fit:cover;flex:none;display:flex;align-items:center;justify-content:center;font-size:28px;background:var(--line)}
-.n{flex:1;min-width:0}.n a{color:inherit;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.n small{color:var(--muted)}
-.b{flex:none;width:40px;height:40px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font-size:18px;display:flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer}
-</style></head><body><main class="${if (pct >= 100) "full" else ""}"><h1>$title</h1>
-<p class="m">${size(used)} of ${size(space.quota)} used</p><div class="bar"><i style="width:$pct%"></i></div>
-<label class="up">Upload files<input id="f" type="file" multiple></label><p id="st" class="m"></p>
-${if (rows.isEmpty()) "<p class=\"m\">No files yet.</p>" else "<ul>$rows</ul>"}
-</main><script>
-const st=document.getElementById('st');
-document.getElementById('f').onchange=async e=>{
- let ok=true;
- for(const file of e.target.files){
-  ok=await new Promise(done=>{const x=new XMLHttpRequest();x.open('PUT',encodeURIComponent(file.name));
-   x.upload.onprogress=p=>{if(p.lengthComputable)st.textContent=file.name+': '+Math.round(p.loaded*100/p.total)+'%'};
-   x.onload=()=>{const good=x.status<300;st.textContent=good?file.name+' uploaded':file.name+': '+x.responseText;done(good)};
-   x.onerror=()=>{st.textContent=file.name+': upload failed';done(false)};x.send(file)})&&ok;
- }
- if(ok)location.reload();
-};
-document.querySelectorAll('button[data-n]').forEach(b=>b.onclick=async()=>{
- if(!confirm('Delete '+b.dataset.n+'?'))return;
- const r=await fetch(encodeURIComponent(b.dataset.n),{method:'DELETE'});
- if(r.ok)location.reload();else alert(await r.text());
-});
-</script></body></html>"""
-        return Response.html(200, html)
-            .header("Cache-Control", "no-store")
-            .header("Referrer-Policy", "no-referrer")
-            .header("X-Robots-Tag", "noindex")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("X-Frame-Options", "DENY")
-            .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'")
+        val files = dir.listFiles().orEmpty().filter { it.isFile && validName(it.name) }
+            .map { FolderPage.Entry(it.name, it.length(), it.lastModified()) }
+        return FolderPage.render(esc(space.name) + "'s folder", used(space), space.quota, files)
     }
 
     private fun full(space: Space) =

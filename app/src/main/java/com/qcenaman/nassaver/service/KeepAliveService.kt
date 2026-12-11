@@ -117,6 +117,7 @@ class KeepAliveService : Service() {
             log = { log.add(it) },
             shares = shares,
             spaces = ShareLinks.spaces(this),
+            folderLogins = ShareLinks.logins(this),
         )
         server = HttpServer(PORT, router::handle, onError = { log.add(it) })
         server.start()

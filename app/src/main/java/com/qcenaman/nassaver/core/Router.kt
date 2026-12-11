@@ -6,6 +6,7 @@ import com.qcenaman.nassaver.core.dav.WebDav
 import com.qcenaman.nassaver.core.http.Http
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
+import com.qcenaman.nassaver.core.share.FolderLogins
 import com.qcenaman.nassaver.core.share.Shares
 import com.qcenaman.nassaver.core.share.Spaces
 
@@ -24,12 +25,16 @@ class Router(
     private val log: (String) -> Unit = {},
     private val shares: Shares? = null,
     private val spaces: Spaces? = null,
+    private val folderLogins: FolderLogins? = null,
 ) {
     fun handle(req: Request): Response {
         val p = req.path
         if (p == "/health") return Response.text(200, "ok\n")
         if (shares != null && p.startsWith(Shares.PREFIX)) return shares.serve(req, p.removePrefix(Shares.PREFIX))
         if (spaces != null && p.startsWith(Spaces.PREFIX)) return spaces.serve(req, p.removePrefix(Spaces.PREFIX))
+        if (folderLogins != null && p.startsWith(FolderLogins.PREFIX)) {
+            return folderLogins.serve(req, p.removePrefix(FolderLogins.PREFIX), req.remote, secure = false)
+        }
         if (!auth.isConfigured) return setupOnly(req)
 
         when (auth.check(req.header("authorization"), req.remote)) {
@@ -61,12 +66,14 @@ class Router(
     }
 
     /**
-     * For the listener the internet can reach: share links and private folders, nothing else, whatever login is sent.
+     * For the listener the internet can reach: share links, private folders and folder logins, nothing else, whatever login is sent.
      * Only the Funnel helper connects to it, and it sets X-Forwarded-For to the visitor's real address.
      */
     fun handlePublic(req: Request): Response = when {
         shares != null && req.path.startsWith(Shares.PREFIX) -> shares.serve(req, req.path.removePrefix(Shares.PREFIX), visitor(req))
         spaces != null && req.path.startsWith(Spaces.PREFIX) -> spaces.serve(req, req.path.removePrefix(Spaces.PREFIX))
+        folderLogins != null && req.path.startsWith(FolderLogins.PREFIX) ->
+            folderLogins.serve(req, req.path.removePrefix(FolderLogins.PREFIX), visitor(req), secure = true)
         else -> Response.text(404, "not found\n")
     }
 

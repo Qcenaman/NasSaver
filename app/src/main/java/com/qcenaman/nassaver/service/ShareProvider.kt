@@ -2,6 +2,7 @@ package com.qcenaman.nassaver.service
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -26,6 +27,7 @@ import java.io.File
  *     content call --uri content://com.qcenaman.nassaver.shares --method folders
  *     content call --uri content://com.qcenaman.nassaver.shares --method folder_delete --arg <token>
  *     content call --uri content://com.qcenaman.nassaver.shares --method log [--arg <lines>]
+ *     content call --uri content://com.qcenaman.nassaver.shares --method tablet [--arg <CodeRoom address>]
  */
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
@@ -88,7 +90,12 @@ class ShareProvider : ContentProvider() {
             "public" -> PublicTunnel.state.let {
                 out.putString("status", it.status); out.putString("url", it.url); out.putString("login", it.login); out.putString("error", it.error)
             }
-            else -> out.putString("error", "methods: create <file path> [days], list, delete <token>, drives, public, folder <dir> [name] [mb], folders, folder_delete <token>")
+            "tablet" -> tablet(ctx, arg, out)
+            else -> out.putString(
+                "error",
+                "methods: create <file path> [days], list, delete <token>, drives, public, folder <dir> [name] [mb], folders, " +
+                    "folder_delete <token>, tablet [CodeRoom address]",
+            )
         }
         return out
     }
@@ -98,4 +105,19 @@ class ShareProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+    /** Folder logins: with [arg], where CodeRoom's API is; either way the logins are fetched and the state reported. */
+    private fun tablet(ctx: Context, arg: String?, out: Bundle) {
+        val logins = ShareLinks.logins(ctx)
+        val st = if (arg.isNullOrBlank()) logins.status() else logins.setUrl(arg)
+        if (st == null) {
+            out.putString("error", "the address must be like https://host or http://host:port, nothing after it")
+            return
+        }
+        out.putString("url", st.url)
+        out.putString("key", st.key)
+        out.putInt("users", st.users)
+        out.putLong("synced", st.synced)
+        out.putString("error", st.error)
+    }
 }
