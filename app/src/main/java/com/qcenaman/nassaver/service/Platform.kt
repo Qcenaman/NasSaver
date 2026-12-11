@@ -75,7 +75,10 @@ object ShareLinks {
     }
 
     fun get(ctx: Context): Shares = shares ?: synchronized(this) {
-        shares ?: Shares(fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) }).also { shares = it }
+        shares ?: Shares(
+            fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) },
+            notesStore = PrefsShares(ctx.applicationContext, "share-notes"),
+        ).also { shares = it }
     }
 
     /** The private folders, used by the server and by [ShareProvider]. */

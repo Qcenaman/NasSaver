@@ -364,6 +364,52 @@ class ShareTest {
         assertTrue(again.delete(list.token))
     }
 
+    @Test fun visitorsCommentAndOnlyTheOwnerDescribes() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "a.mp4").writeText("0123456789")
+        val token = field(s.link("/Drive%20A/a.mp4"), "token")
+        // The owner's description goes through the logged-in API, with the page's header.
+        val described = s.req("POST", "/api/notes?token=$token", "Our trip <to> the beach\nDay 1".toByteArray(), headers = page)
+        assertEquals(described.text, 200, described.status)
+        assertEquals(403, s.req("POST", "/api/notes?token=$token", "x".toByteArray()).status)
+        // The internet reaches no notes API at all.
+        assertEquals(404, s.req("POST", "/api/notes?token=$token", "x".toByteArray(), headers = page, login = false, port = s.publicPort).status)
+        // Visitors comment over the internet: the Funnel helper tells who they are.
+        val pub = mapOf("Accept" to "application/json", "X-Forwarded-For" to "203.0.113.42")
+        val c1 = s.req("POST", "/s/$token/a.mp4?comment", "name=&text=Nice+%3Cb%3Evideo%3C%2Fb%3E".toByteArray(), headers = pub, login = false, port = s.publicPort)
+        assertEquals(c1.text, 201, c1.status)
+        assertEquals("203.0.113.x", field(c1.text, "name"))
+        assertFalse(c1.text.contains("203.0.113.42"))
+        val c2 = s.req("POST", "/s/$token/a.mp4?comment", "name=Ana&text=Hi".toByteArray(), headers = pub, login = false, port = s.publicPort)
+        assertEquals("Ana", field(c2.text, "name"))
+        // Without the page's script, a form post goes back to the page.
+        val form = s.req("POST", "/s/$token/a.mp4?comment", "text=From+a+form".toByteArray(), headers = mapOf("X-Forwarded-For" to "198.51.100.7"), login = false, port = s.publicPort)
+        assertEquals(303, form.status)
+        assertEquals("/s/$token/a.mp4#comments", form.header("location"))
+        // The page shows the description and the comments, newest first, escaped, and never a full IP.
+        val pg = s.req("GET", "/s/$token/a.mp4", headers = browser, login = false, port = s.publicPort).text
+        assertTrue(pg.contains("<div class=\"desc\">Our trip &lt;to&gt; the beach\nDay 1</div>"))
+        assertTrue(pg.contains("Nice &lt;b&gt;video&lt;/b&gt;"))
+        assertTrue(pg.indexOf("From a form") < pg.indexOf("<b>Ana</b>"))
+        assertTrue(pg.contains("<b>203.0.113.x</b>"))
+        assertFalse(pg.contains("203.0.113.42") || pg.contains("198.51.100.7"))
+        assertEquals("(3)", Regex("id=\"cn\">([^<]*)<").find(pg)!!.groupValues[1])
+        // The owner sees the full IPs, deletes a comment and turns comments off.
+        val owner = s.req("GET", "/api/notes?token=$token").text
+        assertTrue(owner.contains("\"ip\":\"203.0.113.42\"") && owner.contains("\"ip\":\"198.51.100.7\""))
+        assertEquals("3", field(s.req("GET", "/api/shares").text, "comments"))
+        val oldest = Regex("\"id\":\"([0-9a-f]+)\"").findAll(owner).last().groupValues[1]
+        assertEquals(200, s.req("DELETE", "/api/notes?token=$token&id=$oldest", headers = page).status)
+        assertFalse(s.req("GET", "/s/$token/a.mp4", headers = browser, login = false).text.contains("Nice &lt;b&gt;"))
+        assertEquals(200, s.req("POST", "/api/notes?token=$token&comments=off", headers = page).status)
+        val off = s.req("GET", "/s/$token/a.mp4", headers = browser, login = false).text
+        assertFalse(off.contains("id=\"comments\""))
+        assertTrue(off.contains("class=\"desc\""))
+        assertEquals(403, s.req("POST", "/s/$token/a.mp4?comment", "text=x".toByteArray(), headers = pub, login = false, port = s.publicPort).status)
+        // Deleting the link deletes what was written about it.
+        s.req("DELETE", "/api/shares?token=$token", headers = page)
+        assertEquals(404, s.req("GET", "/api/notes?token=$token").status)
+    }
+
     @Test fun linkExpiresAndADeletedFileGives404() = TestServer(tmp.root).use { s ->
         File(s.driveA, "a.bin").writeText("x")
         File(s.driveA, "b.bin").writeText("y")

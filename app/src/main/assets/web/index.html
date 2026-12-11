@@ -73,6 +73,12 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .dialog .share label{display:block;margin-bottom:8px}
 .dialog .share select,.dialog .share input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .dialog .share input{width:100%;box-sizing:border-box;margin-top:8px}
+.dialog .share textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical}
+.dialog .share input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
+.dialog .notes{overflow:auto}
+.dialog .cmt{border-top:1px solid var(--line);padding:8px 0;display:flex;gap:8px;align-items:flex-start}
+.dialog .cmt .txt{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.dialog .cmt .who{font-size:12px;color:var(--muted)}
 .dialog .links{overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);min-height:120px}
 .dialog .links>.muted{padding:14px 16px}
 .dialog .link{display:flex;gap:8px;align-items:center;padding:9px 16px;border-bottom:1px solid var(--line)}
@@ -334,6 +340,36 @@ function shareSelected(){
       (left ? ` ${left} other ${left === 1 ? 'item is' : 'items are'} left out: only videos and music go in.` : ''),
     (days, title) => sharesReq('POST', {kind: 'list', title, days}, media.join('\n')), results ? '' : baseName(cur));
 }
+async function notesReq(method, params, body){ const r = await fetch('/api/notes?' + new URLSearchParams(params), {method, headers:{'X-NasSaver':'1'}, body}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
+// A link's description (only you write it) and its visitors' comments, with their full IP: shown here only.
+function notesDialog(s){
+  const d = dialog(`<h3></h3><div class="where">The description shows under the player. Visitors see a commenter's name, or their IP with the last part hidden.</div><div class="share notes"><label>Description<textarea rows="5" maxlength="5000" placeholder="What this video is about"></textarea></label><label><input type="checkbox"> Comments on</label><div class="cmts"><div class="muted">Loading…</div></div></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="save">Save description</button></div>`);
+  d.querySelector('h3').textContent = s.name;
+  const area = d.querySelector('textarea'), on = d.querySelector('input[type=checkbox]'), list = d.querySelector('.cmts'), q = {token: s.token};
+  const show = j => {
+    area.value = j.description; on.checked = j.comments_on; list.innerHTML = '';
+    if (!j.comments.length) { list.innerHTML = '<div class="muted">No comments yet.</div>'; return; }
+    j.comments.forEach(c => {
+      const row = document.createElement('div'); row.className = 'cmt';
+      row.innerHTML = '<div class="txt"><div class="who"></div><div class="tx"></div></div><button class="btn danger" title="Delete this comment">✕</button>';
+      row.querySelector('.who').textContent = (c.name || '(no name)') + ' · ' + c.ip + ' · ' + new Date(c.time).toLocaleString();
+      row.querySelector('.tx').textContent = c.text;
+      row.querySelector('button').onclick = async () => {
+        if (!confirm('Delete this comment?')) return;
+        try { show(await notesReq('DELETE', {token: s.token, id: c.id})); toast('Comment deleted'); } catch (e) { toast(e.message, true); }
+      };
+      list.append(row);
+    });
+  };
+  notesReq('GET', q).then(show).catch(e => toast(e.message, true));
+  on.onchange = async () => { try { show(await notesReq('POST', {token: s.token, comments: on.checked ? 'on' : 'off'})); toast(on.checked ? 'Comments on' : 'Comments off'); } catch (e) { toast(e.message, true); } };
+  d.onclick = async ev => {
+    const a = ev.target.dataset && ev.target.dataset.a;
+    if (a === 'cancel' || ev.target === d) return d.remove();
+    if (a !== 'save') return;
+    try { show(await notesReq('POST', q, area.value)); toast('Description saved'); } catch (e) { toast(e.message, true); }
+  };
+}
 function showLinks(){
   const d = dialog(`<h3>Share links</h3><div class="where">Each link lets anyone watch or download what you shared, without the login. Make one with the 🔗 next to a file or folder, or tick several files and tap Share.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
   const f = d.querySelector('.links');
@@ -345,13 +381,14 @@ function showLinks(){
       if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
       j.shares.forEach(s => {
         const r = document.createElement('div'); r.className = 'link';
-        r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">' + (APP ? 'Send' : 'Copy') + '</button><button class="btn danger">Delete</button>';
+        r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">' + (APP ? 'Send' : 'Copy') + '</button><button class="btn" title="Description and comments">💬</button><button class="btn danger">Delete</button>';
         r.querySelector('.nm').textContent = (s.kind === 'folder' ? '📁 ' : s.kind === 'list' ? '🎞️ ' : '') + s.name; r.querySelector('.nm').title = s.path || s.name;
         const gone = s.kind === 'folder' ? 'folder missing or drive not connected' : s.kind === 'list' ? 'files no longer available' : 'file missing or drive not connected';
         const what = s.kind === 'file' ? '' : s.count + (s.count === 1 ? ' item, ' : ' items, ');
-        r.querySelector('.sub').textContent = (s.missing ? gone : what + size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + expiryText(s);
-        const [copy, del] = r.querySelectorAll('button');
+        r.querySelector('.sub').textContent = (s.missing ? gone : what + size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + (s.comments ? s.comments + (s.comments === 1 ? ' comment · ' : ' comments · ') : '') + expiryText(s);
+        const [copy, notes, del] = r.querySelectorAll('button');
         copy.onclick = () => copyText(shareUrl(s));
+        notes.onclick = () => notesDialog(s);
         del.onclick = async () => {
           if (!confirm('Delete the link for "' + s.name + '"? ' + (s.kind === 'file' ? 'The file itself stays.' : 'The files themselves stay.'))) return;
           try { await sharesReq('DELETE', {token: s.token}); toast('Link deleted'); show(); } catch (e) { toast(e.message, true); }

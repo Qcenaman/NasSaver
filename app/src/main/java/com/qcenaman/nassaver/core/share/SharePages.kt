@@ -3,14 +3,15 @@ package com.qcenaman.nassaver.core.share
 import com.qcenaman.nassaver.core.fs.Mime
 import com.qcenaman.nassaver.core.http.Response
 import java.io.File
+import java.time.Instant
 
 /**
  * The pages a share link opens in a browser. They only point at their own link ("?play", "?dl=1" and the items under it
  * keep the path), so nothing else on the NAS can be reached from them.
  */
 object SharePages {
-    /** One video or song: a player and a Download button. */
-    fun watch(f: File, type: String): Response {
+    /** One video or song: a player and a Download button, then the link's description and comments ([note] null: none). */
+    fun watch(f: File, type: String, note: Notes.Note?): Response {
         val name = esc(f.name)
         val tag = if (type.startsWith("audio/")) "audio" else "video"
         return page(
@@ -18,18 +19,18 @@ object SharePages {
             """<h1>$name</h1><p>${Spaces.size(f.length())}</p>
 <$tag id="m" controls playsinline preload="metadata" src="?play"></$tag>
 <p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
-<a class="btn" href="?dl=1">Download</a><script>$KEEP_JS
+<a class="btn" href="?dl=1">Download</a>${notes(note)}<script>$KEEP_JS
 const m=document.getElementById('m'),bad=()=>{document.getElementById('e').hidden=false};
 m.addEventListener('error',bad);if(m.error)bad();
 keep(()=>m,()=>document.querySelector('h1').textContent)(m);
-</script>""",
+$NOTES_JS</script>""",
         )
     }
 
     /** A list or folder link: a player for the item picked in the list below it, going on to the next one by itself. */
-    fun collection(title: String, items: List<Pair<String, File>>): Response {
+    fun collection(title: String, items: List<Pair<String, File>>, note: Notes.Note?): Response {
         val name = esc(title)
-        if (items.isEmpty()) return page(name, "<h1>$name</h1><p>No videos or music here right now.</p>")
+        if (items.isEmpty()) return page(name, "<h1>$name</h1><p>No videos or music here right now.</p>" + notes(note) + "<script>$NOTES_JS</script>")
         val rows = items.joinToString("") { (href, f) ->
             val audio = Mime.of(f.name).startsWith("audio/")
             "<li><a href=\"$href\" data-k=\"${if (audio) "audio" else "video"}\"><span class=\"ic\">${if (audio) "🎵" else "🎬"}</span>" +
@@ -42,7 +43,7 @@ keep(()=>m,()=>document.querySelector('h1').textContent)(m);
 <div id="pl"><video id="m" controls playsinline preload="metadata"></video></div>
 <div class="now"><span id="nm"></span><a id="dl" class="btn sm" href="${items[0].first}?dl=1">Download</a></div>
 <p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
-<ol class="items">$rows</ol><script>$KEEP_JS$LIST_JS</script>""",
+<ol class="items">$rows</ol>${notes(note)}<script>$KEEP_JS$LIST_JS$NOTES_JS</script>""",
         )
     }
 
@@ -59,9 +60,41 @@ keep(()=>m,()=>document.querySelector('h1').textContent)(m);
         .header("X-Frame-Options", "DENY")
         .header(
             "Content-Security-Policy",
-            "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
-                "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; media-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
+                "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         )
+
+    /** The description (when there is one) and the comments, newest first, with the form to add one while they're on. */
+    private fun notes(note: Notes.Note?): String {
+        if (note == null) return ""
+        val desc = if (note.description.isEmpty()) "" else "<div class=\"desc\">${esc(note.description)}</div>"
+        if (!note.commentsOn) return desc
+        val list = note.comments.asReversed().joinToString("") { c ->
+            "<li><b>${esc(c.shown)}</b> <time datetime=\"${iso(c.time)}\">${iso(c.time).replace('T', ' ').take(16)} UTC</time><p>${esc(c.text)}</p></li>"
+        }
+        return desc + """<section id="comments"><h2>Comments <span id="cn">(${note.comments.size})</span></h2>
+<form id="cf" method="post" action="?comment"><input name="name" maxlength="${Notes.MAX_NAME}" placeholder="Your name (optional)" autocomplete="nickname">
+<textarea name="text" maxlength="${Notes.MAX_TEXT}" rows="3" required placeholder="Write a comment…"></textarea>
+<div class="now"><span id="cs"></span><button class="btn sm" type="submit">Post</button></div></form><ol id="cl">$list</ol></section>"""
+    }
+
+    /** A comment as the page's script adds it: what visitors may see (never the full IP). */
+    fun commentJson(c: Notes.Comment) = "{\"name\":" + json(c.shown) + ",\"time\":" + json(iso(c.time)) + ",\"text\":" + json(c.text) + "}"
+
+    private fun iso(ms: Long) = Instant.ofEpochMilli(ms).toString()
+
+    private fun json(s: String) = buildString {
+        append('"')
+        for (ch in s) {
+            when {
+                ch == '"' || ch == '\\' -> append('\\').append(ch)
+                ch == '\n' -> append("\\n")
+                ch.code < 32 || ch == '<' -> append("\\u%04x".format(ch.code))
+                else -> append(ch)
+            }
+        }
+        append('"')
+    }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 
@@ -77,13 +110,18 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(1100px,calc(100vw - 32px));box-sizing:border-box;margin:16px 0}
 h1{font-size:20px;margin:0 0 2px;overflow-wrap:anywhere}p{color:var(--muted);margin:0 0 14px}
 video{display:block;width:100%;max-height:70vh;background:#000;border-radius:10px}audio{display:block;width:100%}
-a.btn{display:block;margin-top:16px;padding:11px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-align:center;text-decoration:none}
+a.btn,button.btn{display:block;margin-top:16px;padding:11px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}
 :focus-visible{outline:3px solid var(--fg);outline-offset:3px}.err{color:var(--bad);margin:12px 0 0}
 .now{display:flex;gap:12px;align-items:center;margin-top:12px}.now span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-a.btn.sm{margin:0;padding:8px 18px;flex:none}
+a.btn.sm,button.btn.sm{margin:0;padding:8px 18px;flex:none}
 .items{list-style:none;padding:0;margin:14px 0 0;max-height:45vh;overflow:auto;border-top:1px solid var(--line)}
 .items a{display:flex;gap:12px;align-items:center;padding:10px;border-radius:8px;color:inherit;text-decoration:none}
 .brand{display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:17px;font-weight:700;letter-spacing:-.2px}.brand svg{flex:none}
+.desc{margin:16px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+#comments{margin-top:22px;border-top:1px solid var(--line);padding-top:14px}#comments h2{font-size:17px;margin:0 0 10px}
+#comments input,#comments textarea{display:block;width:100%;box-sizing:border-box;margin:0 0 8px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit}
+#comments .now{margin-top:0}#cs{color:var(--muted);font-weight:400}#cl{list-style:none;padding:0;margin:14px 0 0}
+#cl li{border-top:1px solid var(--line);padding:10px 0}#cl time{color:var(--muted);font-size:13px}#cl p{margin:4px 0 0;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere}
 .items a:hover,.items a.on{background:var(--line)}.items .n{flex:1;min-width:0;overflow-wrap:anywhere}.items small{color:var(--muted);flex:none}
 """
 
@@ -121,6 +159,20 @@ if(next)h('nexttrack',()=>{drop();if(next())later()});
 if(prev)h('previoustrack',()=>{drop();if(prev())later()});
 h('enterpictureinpicture',()=>{const v=get();if(v.tagName==='VIDEO'&&!bg&&v.requestPictureInPicture)v.requestPictureInPicture().catch(()=>{})})}
 return hook}
+"""
+
+    /** Comments: local times, the name remembered on this device, and posting without reloading (so the video keeps playing). */
+    private const val NOTES_JS = """
+(()=>{const f=document.getElementById('cf');document.querySelectorAll('time[datetime]').forEach(t=>{const d=new Date(t.dateTime);if(!isNaN(d))t.textContent=d.toLocaleString()});
+if(!f)return;const cl=document.getElementById('cl'),cs=document.getElementById('cs'),cn=document.getElementById('cn'),nm=f.elements.name,tx=f.elements.text;
+try{nm.value=localStorage.getItem('privatube-name')||''}catch(x){}
+f.addEventListener('submit',async ev=>{ev.preventDefault();cs.textContent='Posting…';
+try{try{localStorage.setItem('privatube-name',nm.value.trim())}catch(x){}
+const r=await fetch('?comment',{method:'POST',headers:{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({name:nm.value,text:tx.value})});
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Could not post the comment.');
+const li=document.createElement('li'),b=document.createElement('b'),t=document.createElement('time'),p=document.createElement('p');
+b.textContent=j.name;t.textContent=new Date(j.time).toLocaleString();p.textContent=j.text;li.append(b,' ',t,p);cl.prepend(li);
+tx.value='';cs.textContent='';cn.textContent='('+cl.children.length+')'}catch(e){cs.textContent=e.message}})})();
 """
 
     // Swaps the player between <video> and <audio> as needed and moves on to the next item when one ends.

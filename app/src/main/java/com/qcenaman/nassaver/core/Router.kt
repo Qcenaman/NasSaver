@@ -60,12 +60,17 @@ class Router(
         }
     }
 
-    /** For the listener the internet can reach: share links and private folders, nothing else, whatever login is sent. */
+    /**
+     * For the listener the internet can reach: share links and private folders, nothing else, whatever login is sent.
+     * Only the Funnel helper connects to it, and it sets X-Forwarded-For to the visitor's real address.
+     */
     fun handlePublic(req: Request): Response = when {
-        shares != null && req.path.startsWith(Shares.PREFIX) -> shares.serve(req, req.path.removePrefix(Shares.PREFIX))
+        shares != null && req.path.startsWith(Shares.PREFIX) -> shares.serve(req, req.path.removePrefix(Shares.PREFIX), visitor(req))
         spaces != null && req.path.startsWith(Spaces.PREFIX) -> spaces.serve(req, req.path.removePrefix(Spaces.PREFIX))
         else -> Response.text(404, "not found\n")
     }
+
+    private fun visitor(req: Request) = req.header("x-forwarded-for")?.substringBefore(',')?.trim()?.ifEmpty { null } ?: req.remote
 
     private fun setupOnly(req: Request): Response {
         val p = req.path

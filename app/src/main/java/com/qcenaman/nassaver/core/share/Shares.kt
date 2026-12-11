@@ -24,7 +24,11 @@ class Shares(
     private val store: Store,
     private val now: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
+    notesStore: Store = Notes.Memory(),
 ) {
+    /** Each link's description and comments. */
+    val notes = Notes(notesStore, now)
+
     /** Token -> [Share.encode]; kept across restarts. */
     interface Store {
         fun load(): Map<String, String>
@@ -164,14 +168,23 @@ class Shares(
     /** Every link that has not expired; expired ones are dropped for good. */
     @Synchronized
     fun list(): List<Share> {
-        if (all().values.removeAll(::expired)) persist()
+        val gone = all().values.filter(::expired).map { it.token }
+        if (gone.isNotEmpty()) {
+            all().keys.removeAll(gone.toSet())
+            persist()
+            notes.drop(gone)
+        }
         return all().values.toList()
     }
+
+    /** True while [token] is a link that works. */
+    fun has(token: String) = find(token) != null
 
     @Synchronized
     fun delete(token: String): Boolean {
         val removed = all().remove(token) ?: return false
         persist()
+        notes.drop(listOf(token))
         log("share link deleted for ${titleOf(removed)}")
         return true
     }
@@ -238,27 +251,45 @@ class Shares(
      * For a video or music file a browser opening the link gets a watch page, and "?play" streams the file inline;
      * "?dl=1", HEAD and download apps (no text/html in Accept) get the plain download, as does every other file.
      * A list or folder link opens a page that plays its items one after the other.
+     * Pages carry the link's description and comments; POST "?comment" adds one from [client] (the visitor's address).
      */
-    fun serve(req: Request, rest: String): Response {
-        if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD")
+    fun serve(req: Request, rest: String, client: String = req.remote): Response {
         val token = rest.substringBefore('/')
         val share = find(token) ?: return notFound()
-        if (share.kind == Kind.FILE) return fileOf(share)?.let { serveFile(req, share, it) } ?: notFound()
+        if (req.method == "POST" && req.query.containsKey("comment")) return postComment(req, share, client)
+        if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD, POST")
+        if (share.kind == Kind.FILE) return fileOf(share)?.let { serveFile(req, share, it, notes.of(share.token)) } ?: notFound()
         val sub = rest.substringAfter('/', "")
-        if (sub.isNotEmpty()) return itemOf(share, sub)?.let { serveFile(req, share, it) } ?: notFound()
+        if (sub.isNotEmpty()) return itemOf(share, sub)?.let { serveFile(req, share, it, null) } ?: notFound()
         if (share.kind == Kind.FOLDER && folderOf(share) == null) return notFound()
         // The page's links are relative to "/s/<token>/".
         if (!rest.endsWith('/')) return Response.redirect(PREFIX + token + "/").header("Cache-Control", "no-store")
         if (req.method == "GET") counted(share.token, play = true)
-        return SharePages.collection(titleOf(share), itemsOf(share))
+        return SharePages.collection(titleOf(share), itemsOf(share), notes.of(share.token))
     }
 
-    private fun serveFile(req: Request, share: Share, f: File): Response {
+    /** A visitor's comment, from a form (back to the page) or from the page's script (JSON). */
+    private fun postComment(req: Request, share: Share, client: String): Response {
+        val form = Http.parseQuery(req.bodyText(COMMENT_BODY_MAX))
+        val result = notes.comment(share.token, client, form["name"].orEmpty(), form["text"].orEmpty())
+        if (result is Notes.Result.Added) log("comment on ${titleOf(share)} from $client")
+        if (!req.header("accept").orEmpty().contains("application/json")) {
+            return Response(303).header("Location", Http.encodePath(req.path) + "#comments").header("Cache-Control", "no-store")
+        }
+        return when (result) {
+            is Notes.Result.Added -> Response.json(201, SharePages.commentJson(result.comment))
+            Notes.Result.Off -> Response.json(403, "{\"error\":\"Comments are off for this link.\"}")
+            Notes.Result.Empty -> Response.json(400, "{\"error\":\"Write something first.\"}")
+            Notes.Result.TooFast -> Response.json(429, "{\"error\":\"Too many comments. Wait a minute.\"}")
+        }.header("Cache-Control", "no-store")
+    }
+
+    private fun serveFile(req: Request, share: Share, f: File, note: Notes.Note?): Response {
         val type = Mime.of(f.name)
         val media = isMedia(f.name) && !req.query.containsKey("dl")
         if (media && opensAsPage(req)) {
             counted(share.token, play = true)
-            return SharePages.watch(f, type)
+            return SharePages.watch(f, type, note)
         }
         return send(req, share, f, type.takeIf { media && req.query.containsKey("play") })
     }
@@ -321,6 +352,7 @@ class Shares(
 
         const val MAX_DAYS = 3650
         const val MAX_ITEMS = 500
+        private const val COMMENT_BODY_MAX = 8 * 1024
         private const val MAX_TITLE = 100
         private const val TOKEN_BYTES = 16
         private const val DAY_MS = 24L * 60 * 60 * 1000

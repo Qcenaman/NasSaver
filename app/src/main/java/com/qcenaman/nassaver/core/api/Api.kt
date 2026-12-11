@@ -7,6 +7,7 @@ import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
 import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
+import com.qcenaman.nassaver.core.share.Notes
 import com.qcenaman.nassaver.core.share.Shares
 import java.io.File
 import java.util.Locale
@@ -27,6 +28,7 @@ class Api(
         if (sub == "/wol" && waker != null) return wol(req, waker)
         if (sub == "/drive-name" && driveNames != null) return driveName(req, driveNames)
         if (sub == "/shares" && shares != null) return shares(req, shares)
+        if (sub == "/notes" && shares != null) return notes(req, shares)
         if (req.method != "GET") return Response.text(405, "method not allowed\n")
         return when (sub) {
             "/list" -> list(req.query["path"] ?: "/")
@@ -88,6 +90,33 @@ class Api(
         return Response.json(201, shareJson(shares, share))
     }
 
+    /**
+     * A link's description and comments, for its owner: GET ?token=; POST ?token= with the description as the body,
+     * or ?token=&comments=on|off; DELETE ?token=&id= removes a comment.
+     */
+    private fun notes(req: Request, shares: Shares): Response {
+        val token = req.query["token"].orEmpty()
+        if (req.method != "GET" && req.header("x-nassaver") == null) return Response.json(403, "{\"error\":\"forbidden\"}")
+        if (!shares.has(token)) return Response.json(404, "{\"error\":\"no such link\"}")
+        val notes = shares.notes
+        return when (req.method) {
+            "GET" -> Response.json(200, noteJson(notes.of(token)))
+            "POST" -> Response.json(
+                200,
+                noteJson(req.query["comments"]?.let { notes.setCommentsOn(token, it == "on") } ?: notes.describe(token, req.bodyText(DESCRIPTION_BODY_MAX))),
+            )
+            "DELETE" -> if (notes.deleteComment(token, req.query["id"].orEmpty())) Response.json(200, noteJson(notes.of(token)))
+                else Response.json(404, "{\"error\":\"no such comment\"}")
+            else -> Response.text(405, "method not allowed\n")
+        }
+    }
+
+    private fun noteJson(n: Notes.Note): String = "{\"description\":" + Json.str(n.description) + ",\"comments_on\":" + n.commentsOn +
+        ",\"comments\":[" + n.comments.asReversed().joinToString(",") { c ->
+            "{\"id\":" + Json.str(c.id) + ",\"time\":" + c.time + ",\"ip\":" + Json.str(c.ip) + ",\"name\":" + Json.str(c.name) +
+                ",\"shown\":" + Json.str(c.shown) + ",\"text\":" + Json.str(c.text) + "}"
+        } + "]}"
+
     private fun shareJson(shares: Shares, s: Shares.Share): String {
         val info = shares.infoOf(s)
         return "{\"token\":" + Json.str(s.token) +
@@ -98,6 +127,7 @@ class Api(
             ",\"path\":" + (info.path?.let(Json::str) ?: "null") +
             ",\"size\":" + info.size + ",\"count\":" + info.count +
             ",\"missing\":" + info.missing + ",\"media\":" + info.media +
+            ",\"comments\":" + shares.notes.of(s.token).comments.size +
             ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + ",\"plays\":" + s.plays + "}"
     }
 
@@ -185,6 +215,7 @@ class Api(
 
 /** Most bytes of file paths a list link may be made from. */
 private const val LIST_BODY_MAX = 256 * 1024
+private const val DESCRIPTION_BODY_MAX = 64 * 1024
 
 object Json {
     fun str(s: String): String = buildString(s.length + 2) {
