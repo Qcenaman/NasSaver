@@ -3,6 +3,7 @@ package com.qcenaman.nassaver.core.api
 import com.qcenaman.nassaver.core.PcWaker
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.FileOps
+import com.qcenaman.nassaver.core.fs.Mime
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
 import com.qcenaman.nassaver.core.http.Request
@@ -89,7 +90,8 @@ class Api(
             ",\"path\":" + (shares.pathOf(s)?.let(Json::str) ?: "null") +
             ",\"size\":" + (file?.length() ?: 0) +
             ",\"missing\":" + (file == null) +
-            ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + "}"
+            ",\"media\":" + Mime.of(name).let { it.startsWith("video/") || it.startsWith("audio/") } +
+            ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + ",\"plays\":" + s.plays + "}"
     }
 
     private fun list(path: String): Response {

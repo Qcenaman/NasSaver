@@ -53,7 +53,7 @@ class ShareProvider : ContentProvider() {
                 }
             }
             "list" -> shares.list().forEachIndexed { i, s ->
-                out.putString("link$i", "${Shares.urlOf(s)} downloads=${s.downloads} expires=${s.expires} file=${s.file}")
+                out.putString("link$i", "${Shares.urlOf(s)} downloads=${s.downloads} plays=${s.plays} expires=${s.expires} file=${s.file}")
             }
             "delete" -> out.putBoolean("deleted", shares.delete(arg.orEmpty()))
             "folder" -> {

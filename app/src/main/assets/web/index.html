@@ -96,7 +96,7 @@ footer a{color:var(--muted)}
 <header><div class="top">
   <div class="logo" onclick="go('/')">💽 NasSaver</div>
   <form class="search" onsubmit="event.preventDefault();doSearch()"><input id="q" type="search" placeholder="Search this folder…" autocomplete="off"></form>
-  <button class="btn" title="Share links: files anyone with the link can download" onclick="showLinks()">🔗 Links</button>
+  <button class="btn" title="Share links: files anyone with the link can watch or download" onclick="showLinks()">🔗 Links</button>
   <button class="btn primary" onclick="wakePc()">⏻ Wake PC</button>
   <button class="btn" title="Change which computer to wake" onclick="wakePc(true)">✎</button>
 </div></header>
@@ -282,7 +282,7 @@ function copyText(text){
 }
 function dialog(html){ const d = document.createElement('div'); d.className = 'dialog'; d.innerHTML = '<div class="box">' + html + '</div>'; document.body.append(d); return d; }
 function shareFile(p){
-  const d = dialog(`<h3>Share link for "${esc(baseName(p))}"</h3><div class="where">Anyone who has the link can download this one file, without the login.</div><div class="share"><label>Link works for <select><option value="0">ever</option><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label><input class="url" readonly hidden></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="ok">Create link</button></div>`);
+  const d = dialog(`<h3>Share link for "${esc(baseName(p))}"</h3><div class="where">Anyone who has the link can ${['video', 'audio'].includes(kindOf(p)) ? 'watch or download' : 'download'} this one file, without the login.</div><div class="share"><label>Link works for <select><option value="0">ever</option><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label><input class="url" readonly hidden></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="ok">Create link</button></div>`);
   let made = null;
   d.onclick = async ev => {
     const a = ev.target.dataset && ev.target.dataset.a;
@@ -298,19 +298,19 @@ function shareFile(p){
   };
 }
 function showLinks(){
-  const d = dialog(`<h3>Share links</h3><div class="where">Each link downloads one file without the login. Make one from a file's menu: Share link.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
+  const d = dialog(`<h3>Share links</h3><div class="where">Each link lets anyone watch or download one file, without the login. Make one from a file's menu: Share link.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
   const f = d.querySelector('.links');
   const show = async () => {
     f.innerHTML = '<div class="muted">Loading…</div>';
     try {
       const j = await sharesReq('GET'); f.innerHTML = '';
-      d.querySelector('.where').textContent = j.public ? 'Each link downloads one file without the login, from anywhere: ' + j.public : HOME_ONLY;
+      d.querySelector('.where').textContent = j.public ? 'Each link lets anyone watch or download one file, without the login, from anywhere: ' + j.public : HOME_ONLY;
       if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
       j.shares.forEach(s => {
         const r = document.createElement('div'); r.className = 'link';
         r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">Copy</button><button class="btn danger">Delete</button>';
         r.querySelector('.nm').textContent = s.name; r.querySelector('.nm').title = s.path || s.name;
-        r.querySelector('.sub').textContent = (s.missing ? 'file missing or drive not connected' : size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + expiryText(s);
+        r.querySelector('.sub').textContent = (s.missing ? 'file missing or drive not connected' : size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + expiryText(s);
         const [copy, del] = r.querySelectorAll('button');
         copy.onclick = () => copyText(shareUrl(s));
         del.onclick = async () => {

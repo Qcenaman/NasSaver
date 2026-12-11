@@ -18,6 +18,9 @@ class ShareTest {
 
     private val page = mapOf("X-NasSaver" to "1")
 
+    /** What a browser sends when it opens a link. */
+    private val browser = mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+
     private fun field(json: String, name: String) = Regex("\"$name\":\"?([^\",}]*)").find(json)!!.groupValues[1]
 
     /** Makes a link through the API and returns its JSON. */
@@ -130,6 +133,119 @@ class ShareTest {
         assertEquals(404, s.req("GET", "/s/$first", login = false).status)
         assertEquals("x", s.req("GET", "/s/$second", login = false).text)
         assertTrue(File(s.driveA, "a.bin").exists())
+    }
+
+    @Test fun browserOpeningAVideoLinkGetsAWatchPage() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "film & 'cut'.mp4").writeText("0123456789")
+        val url = field(s.link("/Drive%20A/film%20%26%20%27cut%27.mp4"), "url")
+        val r = s.req("GET", url, headers = browser, login = false)
+        assertEquals(200, r.status)
+        assertEquals("text/html; charset=utf-8", r.header("content-type"))
+        assertTrue(r.text.contains("<video"))
+        assertTrue(r.text.contains("<h1>film &amp; &#39;cut&#39;.mp4</h1>"))
+        assertFalse(r.text.contains("'cut'"))
+        assertEquals("nosniff", r.header("x-content-type-options"))
+        assertEquals("noindex", r.header("x-robots-tag"))
+        assertEquals("private, no-store", r.header("cache-control"))
+        assertNull(r.header("content-disposition"))
+        // The page points at its own link only.
+        val refs = Regex("(?:src|href)=\"([^\"]*)\"").findAll(r.text).map { it.groupValues[1] }.toSet()
+        assertEquals(setOf("?play", "?dl=1"), refs)
+        // Music gets an audio player.
+        File(s.driveA, "song.mp3").writeText("x")
+        val song = s.req("GET", field(s.link("/Drive%20A/song.mp3"), "url"), headers = browser, login = false)
+        assertTrue(song.text.contains("<audio"))
+        assertFalse(song.text.contains("<video"))
+    }
+
+    @Test fun playStreamsTheVideoInlineWithRanges() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "a.mp4").writeText("0123456789")
+        val token = field(s.link("/Drive%20A/a.mp4"), "token")
+        val r = s.req("GET", "/s/$token/a.mp4?play", headers = browser, login = false)
+        assertEquals(200, r.status)
+        assertEquals("video/mp4", r.header("content-type"))
+        assertEquals("inline; filename*=UTF-8''a.mp4", r.header("content-disposition"))
+        assertEquals("0123456789", r.text)
+        val part = s.req("GET", "/s/$token/a.mp4?play", headers = mapOf("Range" to "bytes=2-4", "Accept" to "*/*"), login = false)
+        assertEquals(206, part.status)
+        assertEquals("234", part.text)
+        assertEquals("video/mp4", part.header("content-type"))
+        assertEquals("bytes 2-4/10", part.header("content-range"))
+        assertEquals("bytes", part.header("accept-ranges"))
+    }
+
+    @Test fun downloadAppsHeadAndDlStillDownloadAVideo() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "a.mp4").writeText("0123456789")
+        val token = field(s.link("/Drive%20A/a.mp4"), "token")
+        for ((path, headers) in listOf(
+            "/s/$token/a.mp4?dl=1" to browser,
+            "/s/$token/a.mp4?play&dl=1" to browser,
+            "/s/$token/a.mp4" to mapOf("Accept" to "*/*"),
+            "/s/$token/a.mp4" to emptyMap(),
+        )) {
+            val r = s.req("GET", path, headers = headers, login = false)
+            assertEquals(path, 200, r.status)
+            assertEquals(path, "application/octet-stream", r.header("content-type"))
+            assertEquals(path, "attachment; filename*=UTF-8''a.mp4", r.header("content-disposition"))
+            assertEquals(path, "0123456789", r.text)
+        }
+        val head = s.req("HEAD", "/s/$token/a.mp4", headers = browser, login = false)
+        assertEquals(200, head.status)
+        assertEquals("application/octet-stream", head.header("content-type"))
+        assertEquals("attachment; filename*=UTF-8''a.mp4", head.header("content-disposition"))
+        assertEquals("10", head.header("content-length"))
+        assertEquals(0, head.body.size)
+        // A browser resuming with a Range gets the file, not the page.
+        val part = s.req("GET", "/s/$token/a.mp4", headers = browser + ("Range" to "bytes=8-"), login = false)
+        assertEquals(206, part.status)
+        assertEquals("89", part.text)
+    }
+
+    @Test fun otherFilesDownloadEvenInABrowser() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "api chat.exe").writeText("binary")
+        val token = field(s.link("/Drive%20A/api%20chat.exe"), "token")
+        for (path in listOf("/s/$token/api%20chat.exe", "/s/$token/api%20chat.exe?play")) {
+            val r = s.req("GET", path, headers = browser, login = false)
+            assertEquals(path, 200, r.status)
+            assertEquals(path, "application/octet-stream", r.header("content-type"))
+            assertEquals(path, "attachment; filename*=UTF-8''api%20chat.exe", r.header("content-disposition"))
+            assertEquals(path, "binary", r.text)
+        }
+    }
+
+    @Test fun pageViewsCountAsPlaysAndNotAsDownloads() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "a.mp4").writeText("0123456789")
+        val token = field(s.link("/Drive%20A/a.mp4"), "token")
+        s.req("GET", "/s/$token/a.mp4", headers = browser, login = false)
+        s.req("GET", "/s/$token/a.mp4", headers = browser, login = false)
+        s.req("GET", "/s/$token/a.mp4?play", headers = mapOf("Accept" to "*/*"), login = false)
+        s.req("GET", "/s/$token/a.mp4?play", headers = mapOf("Range" to "bytes=0-"), login = false)
+        s.req("GET", "/s/$token/a.mp4?play", headers = mapOf("Range" to "bytes=5-"), login = false)
+        var list = s.req("GET", "/api/shares").text
+        assertEquals("0", field(list, "downloads"))
+        assertEquals("2", field(list, "plays"))
+        assertEquals("true", field(list, "media"))
+        s.req("GET", "/s/$token/a.mp4?dl=1", headers = browser, login = false)
+        s.req("GET", "/s/$token/a.mp4", login = false)
+        list = s.req("GET", "/api/shares").text
+        assertEquals("2", field(list, "downloads"))
+        assertEquals("2", field(list, "plays"))
+        assertEquals("2,2", s.shareStore.saved.getValue(token).split('|')[2])
+    }
+
+    @Test fun countsSurviveARestartAndOldLinksStillLoad() {
+        val root = tmp.newFolder("drive")
+        val file = File(root, "a.mp4").apply { writeText("x") }
+        val store = TestServer.MemoryShares()
+        // Saved by 0.8.x: no plays.
+        store.saved = mapOf("a".repeat(32) to "1|0|5|${file.absolutePath}", "b".repeat(32) to "1|0|3,7|${file.absolutePath}")
+        val shares = Shares(VirtualFs({ listOf(Drive("USB", root)) }, cacheMs = 0), store)
+        val (old, new) = shares.list().sortedBy { it.token }
+        assertEquals(5 to 0, old.downloads to old.plays)
+        assertEquals(3 to 7, new.downloads to new.plays)
+        assertEquals("1|0|5|${file.absolutePath}", old.encode())
+        assertEquals("1|0|3,7|${file.absolutePath}", new.encode())
+        assertNull(Shares.Share.decode("c", "1|0|3,x|${file.absolutePath}"))
     }
 
     @Test fun linkExpiresAndADeletedFileGives404() = TestServer(tmp.root).use { s ->

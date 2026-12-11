@@ -2,6 +2,7 @@ package com.qcenaman.nassaver.core.share
 
 import com.qcenaman.nassaver.core.dav.WebDav
 import com.qcenaman.nassaver.core.fs.FileOps
+import com.qcenaman.nassaver.core.fs.Mime
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
 import com.qcenaman.nassaver.core.http.Http
@@ -13,7 +14,7 @@ import java.io.InputStream
 import java.net.URLEncoder
 import java.security.SecureRandom
 
-/** Share links: a random token that downloads one file without the login. */
+/** Share links: a random token that opens one file without the login; videos and music play in the browser, any file downloads. */
 class Shares(
     private val fs: VirtualFs,
     private val store: Store,
@@ -26,17 +27,20 @@ class Shares(
         fun save(shares: Map<String, String>)
     }
 
-    /** [file] is the real path on the drive; [expires] is 0 for a link that never expires. */
-    data class Share(val token: String, val file: String, val created: Long, val expires: Long, val downloads: Int) {
-        fun encode() = "$created|$expires|$downloads|$file"
+    /** [file] is the real path on the drive; [expires] is 0 for a link that never expires; [plays] counts watch-page loads. */
+    data class Share(val token: String, val file: String, val created: Long, val expires: Long, val downloads: Int, val plays: Int = 0) {
+        // Plays ride along in the downloads field ("3,12") so links saved by older versions still load.
+        fun encode() = "$created|$expires|" + (if (plays > 0) "$downloads,$plays" else "$downloads") + "|$file"
 
         companion object {
             fun decode(token: String, s: String): Share? {
                 val p = s.split('|', limit = 4)
                 if (p.size != 4) return null
+                val counts = p[2].split(',', limit = 2)
                 return Share(
                     token, p[3],
-                    p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: return null, p[2].toIntOrNull() ?: return null,
+                    p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: return null,
+                    counts[0].toIntOrNull() ?: return null, counts.getOrNull(1)?.let { it.toIntOrNull() ?: return null } ?: 0,
                 )
             }
         }
@@ -94,9 +98,9 @@ class Shares(
     private fun find(token: String): Share? = all()[token]?.takeUnless(::expired)
 
     @Synchronized
-    private fun counted(token: String) {
+    private fun counted(token: String, play: Boolean = false) {
         val s = all()[token] ?: return
-        all()[token] = s.copy(downloads = s.downloads + 1)
+        all()[token] = if (play) s.copy(plays = s.plays + 1) else s.copy(downloads = s.downloads + 1)
         persist()
     }
 
@@ -111,16 +115,37 @@ class Shares(
         return "/" + drive.name + if (rel.isEmpty()) "" else "/$rel"
     }
 
-    /** The public route: [rest] is what follows "/s/", the token and optionally "/file name". Sends that file only. */
+    /**
+     * The public route: [rest] is what follows "/s/", the token and optionally "/file name". Sends that file only.
+     * For a video or music file a browser opening the link gets a watch page, and "?play" streams the file inline;
+     * "?dl=1", HEAD and download apps (no text/html in Accept) get the plain download, as does every other file.
+     */
     fun serve(req: Request, rest: String): Response {
         if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD")
         val share = find(rest.substringBefore('/')) ?: return notFound()
         val f = fileOf(share) ?: return notFound()
+        val type = Mime.of(f.name)
+        val media = (type.startsWith("video/") || type.startsWith("audio/")) && !req.query.containsKey("dl")
+        if (media && opensAsPage(req)) {
+            counted(share.token, play = true)
+            return watchPage(f, type)
+        }
+        return send(req, share, f, type.takeIf { media && req.query.containsKey("play") })
+    }
+
+    /** A browser loading the link itself: no "?play", not a resumed piece, and it wants a page. */
+    private fun opensAsPage(req: Request): Boolean {
+        if (req.method != "GET" || req.header("range") != null || req.query.containsKey("play")) return false
+        return req.header("accept").orEmpty().contains("text/html", ignoreCase = true)
+    }
+
+    /** Sends the file with Range support: as a download, or inline as [playType] for the player. */
+    private fun send(req: Request, share: Share, f: File, playType: String?): Response {
         val length = f.length()
         val tag = "\"" + length.toString(16) + "-" + f.lastModified().toString(16) + "\""
         val headers = linkedMapOf(
-            "Content-Type" to "application/octet-stream",
-            "Content-Disposition" to "attachment; filename*=UTF-8''" + URLEncoder.encode(f.name, "UTF-8").replace("+", "%20"),
+            "Content-Type" to (playType ?: "application/octet-stream"),
+            "Content-Disposition" to (if (playType != null) "inline" else "attachment") + "; filename*=UTF-8''" + URLEncoder.encode(f.name, "UTF-8").replace("+", "%20"),
             "Accept-Ranges" to "bytes",
             "ETag" to tag,
             "X-Content-Type-Options" to "nosniff",
@@ -133,8 +158,8 @@ class Shares(
         }
         val partial = range != null && (req.header("if-range") == null || req.header("if-range") == tag)
         val start = if (partial) range!!.first else 0L
-        // A download counts once: when it starts from the beginning, not for each resumed piece.
-        if (req.method == "GET" && start == 0L) counted(share.token)
+        // A download counts once: when it starts from the beginning, not for each resumed piece. Playing is not a download.
+        if (req.method == "GET" && start == 0L && playType == null) counted(share.token)
         if (partial) {
             val end = range!!.second
             headers["Content-Range"] = "bytes $start-$end/$length"
@@ -144,6 +169,42 @@ class Shares(
     }
 
     private fun notFound() = Response.text(404, "This link does not exist or has expired.\n").header("Cache-Control", "no-store")
+
+    /**
+     * A small page that plays the file. It only points at its own link ("?play" and "?dl=1" keep the path),
+     * so nothing else on the NAS can be reached from it.
+     */
+    private fun watchPage(f: File, type: String): Response {
+        val name = esc(f.name)
+        val tag = if (type.startsWith("audio/")) "audio" else "video"
+        val html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>$name</title><style>
+:root{color-scheme:dark;--bg:#0f1115;--card:#181b21;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2f37;--accent:#2563eb;--bad:#f87171}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(1100px,calc(100vw - 32px));box-sizing:border-box;margin:16px 0}
+h1{font-size:20px;margin:0 0 2px;overflow-wrap:anywhere}p{color:var(--muted);margin:0 0 14px}
+video{display:block;width:100%;max-height:75vh;background:#000;border-radius:10px}audio{display:block;width:100%}
+a.btn{display:block;margin-top:16px;padding:11px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-align:center;text-decoration:none}
+:focus-visible{outline:3px solid var(--fg);outline-offset:3px}.err{color:var(--bad);margin:12px 0 0}
+</style></head><body><div class="card"><h1>$name</h1><p>${Spaces.size(f.length())}</p>
+<$tag id="m" controls playsinline preload="metadata" src="?play"></$tag>
+<p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
+<a class="btn" href="?dl=1">Download</a></div><script>
+const m=document.getElementById('m'),bad=()=>{document.getElementById('e').hidden=false};
+m.addEventListener('error',bad);if(m.error)bad();
+</script></body></html>"""
+        return Response.html(200, html)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("X-Robots-Tag", "noindex")
+            .header("Cache-Control", "private, no-store")
+            .header("Referrer-Policy", "no-referrer")
+            .header("X-Frame-Options", "DENY")
+            .header(
+                "Content-Security-Policy",
+                "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
+                    "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
+    }
 
     private fun skip(input: InputStream, n: Long) {
         var left = n
@@ -156,6 +217,8 @@ class Shares(
 
     companion object {
         const val PREFIX = "/s/"
+
+        private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 
         /** The link's path on this server: "/s/<token>/<file name>". */
         fun urlOf(share: Share) = PREFIX + share.token + "/" + Http.encodePath(File(share.file).name)
