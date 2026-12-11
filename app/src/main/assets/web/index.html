@@ -119,6 +119,8 @@ const dav = p => '/dav' + enc(p);
 const join = (a, b) => (a === '/' ? '' : a) + '/' + b;
 const parentOf = p => { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); };
 const baseName = p => p.slice(p.lastIndexOf('/') + 1);
+// Set inside the NasSaver Go phone app.
+const APP = window.NasSaverApp || null;
 const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const KINDS = {image:'jpg jpeg png gif webp bmp avif heic', video:'mp4 m4v webm mov mkv ogv 3gp', audio:'mp3 m4a aac flac wav ogg opus', text:'txt srt vtt md log csv json xml ini nfo html htm css js svg sh py kt yml yaml conf', pdf:'pdf'};
 const kindOf = name => { const e = name.split('.').pop().toLowerCase(); for (const k in KINDS) if (KINDS[k].split(' ').includes(e)) return k; return 'other'; };
@@ -183,7 +185,7 @@ function toolbar(){
     return;
   }
   btn('⬆ Upload files', () => $('#pickFiles').click(), 'primary', atRoot);
-  btn('Upload folder', () => $('#pickFolder').click(), 'hide-sm', atRoot);
+  if (!APP) btn('Upload folder', () => $('#pickFolder').click(), 'hide-sm', atRoot);
   btn('New folder', newFolder, '', atRoot);
   const sp = document.createElement('span'); sp.className = 'spacer'; t.append(sp);
   if (!atRoot && info.total) { const f = document.createElement('span'); f.className = 'muted hide-sm'; f.textContent = size(info.free) + ' free of ' + size(info.total); t.append(f); }
@@ -254,6 +256,13 @@ function downloadSelected(){
 
 let menuEl = null;
 function closeMenu(){ if (menuEl) { menuEl.remove(); menuEl = null; } }
+// The phone's back button in NasSaver Go: closes what is open on top; false when nothing was.
+function appBack(){
+  if (menuEl) { closeMenu(); return true; }
+  const d = [...document.querySelectorAll('.dialog')].pop(); if (d) { d.remove(); return true; }
+  if (document.querySelector('.overlay')) { document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})); return true; }
+  return false;
+}
 document.addEventListener('click', closeMenu);
 function openMenu(ev, e, p, items, isSearch){
   closeMenu();
@@ -278,6 +287,7 @@ const shareUrl = s => s.link || (location.origin + s.url);
 const HOME_ONLY = 'The public address is not up right now: links only open at home or over Tailscale.';
 const expiryText = s => s.expires ? 'works until ' + date(s.expires) : 'never expires';
 function copyText(text){
+  if (APP) return APP.share(text); // NasSaver Go: the phone's share menu instead of the clipboard
   const ok = () => toast('Link copied'), bad = () => toast('Could not copy. Select the link and copy it yourself.', true);
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(ok, bad);
   const i = document.createElement('input'); i.value = text; document.body.append(i); i.select();
@@ -299,7 +309,7 @@ function shareDialog(heading, where, make, title){
       made = await make(d.querySelector('select').value, title == null ? '' : d.querySelector('.ttl').value);
       const u = d.querySelector('.url'); u.value = shareUrl(made); u.hidden = false; u.select();
       d.querySelectorAll('.share label').forEach(l => l.hidden = true); d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.' + (made.link ? '' : ' ' + HOME_ONLY);
-      ev.target.textContent = 'Copy link';
+      ev.target.textContent = APP ? 'Send link' : 'Copy link';
     } catch (e) { toast(e.message, true); }
   };
 }
@@ -335,7 +345,7 @@ function showLinks(){
       if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
       j.shares.forEach(s => {
         const r = document.createElement('div'); r.className = 'link';
-        r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">Copy</button><button class="btn danger">Delete</button>';
+        r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">' + (APP ? 'Send' : 'Copy') + '</button><button class="btn danger">Delete</button>';
         r.querySelector('.nm').textContent = (s.kind === 'folder' ? '📁 ' : s.kind === 'list' ? '🎞️ ' : '') + s.name; r.querySelector('.nm').title = s.path || s.name;
         const gone = s.kind === 'folder' ? 'folder missing or drive not connected' : s.kind === 'list' ? 'files no longer available' : 'file missing or drive not connected';
         const what = s.kind === 'file' ? '' : s.count + (s.count === 1 ? ' item, ' : ' items, ');
