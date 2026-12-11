@@ -18,9 +18,10 @@ object SharePages {
             """<h1>$name</h1><p>${Spaces.size(f.length())}</p>
 <$tag id="m" controls playsinline preload="metadata" src="?play"></$tag>
 <p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
-<a class="btn" href="?dl=1">Download</a><script>
+<a class="btn" href="?dl=1">Download</a><script>$KEEP_JS
 const m=document.getElementById('m'),bad=()=>{document.getElementById('e').hidden=false};
 m.addEventListener('error',bad);if(m.error)bad();
+keep(()=>m,()=>document.querySelector('h1').textContent)(m);
 </script>""",
         )
     }
@@ -41,7 +42,7 @@ m.addEventListener('error',bad);if(m.error)bad();
 <div id="pl"><video id="m" controls playsinline preload="metadata"></video></div>
 <div class="now"><span id="nm"></span><a id="dl" class="btn sm" href="${items[0].first}?dl=1">Download</a></div>
 <p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
-<ol class="items">$rows</ol><script>$LIST_JS</script>""",
+<ol class="items">$rows</ol><script>$KEEP_JS$LIST_JS</script>""",
         )
     }
 
@@ -86,11 +87,49 @@ a.btn.sm{margin:0;padding:8px 18px;flex:none}
 .items a:hover,.items a.on{background:var(--line)}.items .n{flex:1;min-width:0;overflow-wrap:anywhere}.items small{color:var(--muted);flex:none}
 """
 
+    /**
+     * keep(media, title, next, previous) returns hook(element). Keeps playing when the screen goes off or another app
+     * comes up: phone browsers pause a video in the background, so then an audio-only copy carries on from the same
+     * moment, and the video takes over again when the page is back. Sets up the phone's media controls (lock screen,
+     * notification) and, where the browser offers it, the floating picture-in-picture window.
+     */
+    private const val KEEP_JS = """
+function keep(get,title,next,prev){
+let want=false,bg=null;const ms=navigator.mediaSession,now=()=>bg||get();
+const meta=()=>{if(ms&&window.MediaMetadata)try{ms.metadata=new MediaMetadata({title:title(),artist:'PrivaTube'})}catch(x){}};
+const drop=()=>{if(bg){bg.pause();bg=null}};
+const later=()=>setTimeout(()=>{const w=get();if(document.hidden&&w.paused&&w.tagName==='VIDEO'){want=true;carry(w)}},800);
+function carry(v){if(bg)return;const t=v.currentTime,a=new Audio(v.currentSrc||v.src);bg=a;a.currentTime=t;
+a.addEventListener('loadedmetadata',()=>{if(Math.abs(a.currentTime-t)>1)a.currentTime=t},{once:true});
+a.addEventListener('ended',()=>{if(bg===a)bg=null;if(next&&next())later();else want=false});
+a.play().catch(()=>{if(bg===a)bg=null})}
+const ok=v=>v.paused&&!v.ended&&v.tagName==='VIDEO'&&document.pictureInPictureElement!==v;
+// When the screen goes off the browser pauses before it hides the page: a pause counts as yours only if the page is still in view a moment later.
+function hook(v){if(v.kept)return;v.kept=1;
+v.addEventListener('play',()=>{want=true;meta()});
+v.addEventListener('pause',()=>{if(document.hidden){if(want&&ok(v))carry(v);return}
+setTimeout(()=>{if(!document.hidden)want=false;else if(want&&ok(v))carry(v)},500)})}
+document.addEventListener('visibilitychange',()=>{const v=get();if(document.hidden){if(want&&!bg&&ok(v))carry(v);return}
+if(!bg)return;const a=bg;bg=null;
+if((v.currentSrc||v.src)===(a.currentSrc||a.src))v.currentTime=a.currentTime;a.pause();v.play().catch(()=>{})});
+if(ms){const h=(n,f)=>{try{ms.setActionHandler(n,f)}catch(x){}};
+h('play',()=>now().play());h('pause',()=>{want=false;now().pause()});
+h('seekbackward',d=>{const x=now();x.currentTime=Math.max(0,x.currentTime-(d.seekOffset||10))});
+h('seekforward',d=>{const x=now();x.currentTime=x.currentTime+(d.seekOffset||10)});
+h('seekto',d=>{now().currentTime=d.seekTime});
+if(next)h('nexttrack',()=>{drop();if(next())later()});
+if(prev)h('previoustrack',()=>{drop();if(prev())later()});
+h('enterpictureinpicture',()=>{const v=get();if(v.tagName==='VIDEO'&&!bg&&v.requestPictureInPicture)v.requestPictureInPicture().catch(()=>{})})}
+return hook}
+"""
+
     // Swaps the player between <video> and <audio> as needed and moves on to the next item when one ends.
     private const val LIST_JS = """
 const L=[...document.querySelectorAll('.items a')],e=document.getElementById('e'),nm=document.getElementById('nm'),dl=document.getElementById('dl');
 let m=document.getElementById('m'),cur=0;
-function hook(){m.addEventListener('error',()=>{e.hidden=false});m.addEventListener('ended',()=>{if(cur+1<L.length)pick(cur+1,true)});}
+const step=d=>{const i=cur+d;if(i<0||i>=L.length)return false;pick(i,true);return true};
+const K=keep(()=>m,()=>nm.textContent,()=>step(1),()=>step(-1));
+function hook(){m.addEventListener('error',()=>{e.hidden=false});m.addEventListener('ended',()=>step(1));K(m);}
 function pick(i,go){cur=i;const a=L[i],k=a.dataset.k,h=a.getAttribute('href');L.forEach(x=>x.classList.toggle('on',x===a));
 if(m.tagName.toLowerCase()!==k){const n=document.createElement(k);n.id='m';n.controls=true;n.preload='metadata';n.setAttribute('playsinline','');m.replaceWith(n);m=n;hook();}
 e.hidden=true;m.src=h+'?play';nm.textContent=a.querySelector('.n').textContent;dl.href=h+'?dl=1';if(go)m.play().catch(()=>{});}

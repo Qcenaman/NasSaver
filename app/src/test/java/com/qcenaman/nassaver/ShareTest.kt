@@ -151,6 +151,8 @@ class ShareTest {
         // The page points at its own link only.
         val refs = Regex("(?:src|href)=\"([^\"]*)\"").findAll(r.text).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("?play", "?dl=1"), refs)
+        // It keeps playing in the background and answers the phone's media controls.
+        assertTrue(r.text.contains("navigator.mediaSession") && r.text.contains("keep(()=>m"))
         // Music gets an audio player.
         File(s.driveA, "song.mp3").writeText("x")
         val song = s.req("GET", field(s.link("/Drive%20A/song.mp3"), "url"), headers = browser, login = false)
