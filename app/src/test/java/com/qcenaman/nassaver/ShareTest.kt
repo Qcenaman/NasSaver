@@ -248,6 +248,120 @@ class ShareTest {
         assertNull(Shares.Share.decode("c", "1|0|3,x|${file.absolutePath}"))
     }
 
+    @Test fun folderLinkShowsItsVideosAndMusicLive() = TestServer(tmp.root).use { s ->
+        val dir = File(s.driveA, "Films").apply { mkdirs() }
+        File(dir, "b.mp4").writeText("bbbb")
+        File(dir, "a song.mp3").writeText("aa")
+        File(dir, "notes.txt").writeText("private")
+        File(dir, ".secret.mp4").writeText("private")
+        File(dir, "sub").mkdirs()
+        File(dir, "sub/c.mp4").writeText("private")
+        File(s.driveA, "outside.mp4").writeText("private")
+        val made = s.req("POST", "/api/shares?kind=folder&path=/Drive%20A/Films&days=0", headers = page)
+        assertEquals(made.text, 201, made.status)
+        val token = field(made.text, "token")
+        assertEquals("/s/$token/", field(made.text, "url"))
+        assertEquals("folder", field(made.text, "kind"))
+        assertEquals("2", field(made.text, "count"))
+        // Without the slash it redirects, so the page's relative links work.
+        val bare = s.req("GET", "/s/$token", headers = browser, login = false)
+        assertEquals(302, bare.status)
+        assertEquals("/s/$token/", bare.header("location"))
+        val pg = s.req("GET", "/s/$token/", headers = browser, login = false)
+        assertEquals(200, pg.status)
+        assertEquals("private, no-store", pg.header("cache-control"))
+        assertTrue(pg.text.contains("<h1>Films</h1>"))
+        val refs = Regex("href=\"([^\"]*)\"").findAll(pg.text).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("a%20song.mp3?dl=1", "a%20song.mp3", "b.mp4"), refs)
+        assertFalse(pg.text.contains("private") || pg.text.contains("notes.txt") || pg.text.contains("c.mp4"))
+        // Items play and download; other files, hidden ones, subfolders and anything outside stay private.
+        val play = s.req("GET", "/s/$token/b.mp4?play", headers = mapOf("Range" to "bytes=1-2"), login = false)
+        assertEquals(206, play.status)
+        assertEquals("bb", play.text)
+        assertEquals("video/mp4", play.header("content-type"))
+        assertEquals("aa", s.req("GET", "/s/$token/a%20song.mp3?dl=1", login = false).text)
+        for (path in listOf("notes.txt", ".secret.mp4", "sub", "sub/c.mp4", "..%2Foutside.mp4", "../outside.mp4", "missing.mp4")) {
+            assertEquals(path, 404, s.req("GET", "/s/$token/$path", login = false).status)
+        }
+        // A video added later shows up.
+        File(dir, "c new.webm").writeText("n")
+        assertTrue(s.req("GET", "/s/$token/", headers = browser, login = false).text.contains("href=\"c%20new.webm\""))
+        val list = s.req("GET", "/api/shares").text
+        assertEquals("3", field(list, "count"))
+        assertEquals("/Drive A/Films", field(list, "path"))
+        assertEquals("1", field(list, "downloads"))
+        assertEquals("2", field(list, "plays"))
+        // Only a folder on a drive gets a folder link.
+        assertEquals(400, s.req("POST", "/api/shares?kind=folder&path=/Drive%20A/Films/b.mp4", headers = page).status)
+        assertEquals(400, s.req("POST", "/api/shares?kind=folder&path=/", headers = page).status)
+        dir.deleteRecursively()
+        assertEquals(404, s.req("GET", "/s/$token/", headers = browser, login = false).status)
+    }
+
+    @Test fun listLinkPlaysThePickedVideosAndMusic() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "x").mkdirs()
+        File(s.driveA, "x/one.mp4").writeText("111")
+        File(s.driveA, "two.mp3").writeText("22")
+        File(s.driveA, "x/notes.txt").writeText("private")
+        val body = "/Drive A/x/one.mp4\n/Drive A/x/notes.txt\n/Drive A/two.mp3\n/Drive A/none.mp4\n".toByteArray()
+        val made = s.req("POST", "/api/shares?kind=list&days=7&title=Our%20%3Choliday%3E", body, headers = page)
+        assertEquals(made.text, 201, made.status)
+        assertEquals("list", field(made.text, "kind"))
+        assertEquals("2", field(made.text, "count"))
+        assertEquals("Our <holiday>", field(made.text, "name"))
+        val token = field(made.text, "token")
+        val pg = s.req("GET", "/s/$token/", headers = browser, login = false)
+        assertTrue(pg.text.contains("<h1>Our &lt;holiday&gt;</h1>"))
+        assertFalse(pg.text.contains("notes.txt"))
+        val refs = Regex("href=\"([^\"]*)\"").findAll(pg.text).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("0/one.mp4?dl=1", "0/one.mp4", "1/two.mp3"), refs)
+        assertEquals("111", s.req("GET", "/s/$token/0/one.mp4?play", login = false).text)
+        assertEquals("audio/mpeg", s.req("GET", "/s/$token/1/two.mp3?play", login = false).header("content-type"))
+        // An item opened in a browser gets its own watch page.
+        assertTrue(s.req("GET", "/s/$token/0/one.mp4", headers = browser, login = false).text.contains("<video"))
+        for (path in listOf("2/x.mp4", "-1", "x")) {
+            assertEquals(path, 404, s.req("GET", "/s/$token/$path", login = false).status)
+        }
+        // Only the number counts: whatever follows it still gets that item, never another file.
+        assertEquals("111", s.req("GET", "/s/$token/0/../../x/notes.txt", login = false).text)
+        // A picked file that is deleted drops out; the rest keeps working.
+        File(s.driveA, "x/one.mp4").delete()
+        assertEquals(404, s.req("GET", "/s/$token/0/one.mp4", login = false).status)
+        assertEquals("22", s.req("GET", "/s/$token/1/two.mp3", login = false).text)
+        assertEquals("1", field(s.req("GET", "/api/shares").text, "count"))
+        // Nothing that plays, no link.
+        val none = s.req("POST", "/api/shares?kind=list", "/Drive A/x/notes.txt".toByteArray(), headers = page)
+        assertEquals(400, none.status)
+    }
+
+    @Test fun listAndFolderLinksSurviveARestart() {
+        val root = tmp.newFolder("drive")
+        File(root, "Films").mkdirs()
+        File(root, "Films/a.mp4").writeText("x")
+        File(root, "b.mp3").writeText("y")
+        val store = TestServer.MemoryShares()
+        val fs = VirtualFs({ listOf(Drive("USB", root)) }, cacheMs = 0)
+        val shares = Shares(fs, store)
+        val folder = shares.createFolder("/USB/Films", 0)!!
+        val list = shares.createList(listOf("/USB/Films/a.mp4", "/USB/b.mp3"), "Mix | 1", 3)!!
+        assertNull(shares.createFolder("/USB/b.mp3", 0))
+        assertNull(shares.createList(listOf("/USB/Films"), "", 0))
+        assertEquals("1 video", shares.createList(listOf("/USB/Films/a.mp4"), "  ", 0)!!.title)
+        val again = Shares(fs, store)
+        val byToken = again.list().associateBy { it.token }
+        assertEquals(folder, byToken[folder.token])
+        assertEquals(list, byToken[list.token])
+        assertEquals(Shares.Kind.LIST, byToken.getValue(list.token).kind)
+        assertEquals("Mix | 1", byToken.getValue(list.token).title)
+        assertEquals(2, again.itemsOf(list).size)
+        assertEquals("Films", again.titleOf(folder))
+        assertEquals("/USB/Films", again.pathOf(folder))
+        assertNull(again.pathOf(list))
+        assertNull(again.fileOf(folder))
+        assertEquals("/s/${folder.token}/", Shares.urlOf(folder))
+        assertTrue(again.delete(list.token))
+    }
+
     @Test fun linkExpiresAndADeletedFileGives404() = TestServer(tmp.root).use { s ->
         File(s.driveA, "a.bin").writeText("x")
         File(s.driveA, "b.bin").writeText("y")

@@ -13,8 +13,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.Locale
 
-/** Share links: a random token that opens one file without the login; videos and music play in the browser, any file downloads. */
+/**
+ * Share links: a random token that opens, without the login, one file, a fixed list of videos and music, or the videos and
+ * music in one folder (live). Videos and music play in the browser; any file downloads.
+ */
 class Shares(
     private val fs: VirtualFs,
     private val store: Store,
@@ -27,24 +31,60 @@ class Shares(
         fun save(shares: Map<String, String>)
     }
 
-    /** [file] is the real path on the drive; [expires] is 0 for a link that never expires; [plays] counts watch-page loads. */
-    data class Share(val token: String, val file: String, val created: Long, val expires: Long, val downloads: Int, val plays: Int = 0) {
-        // Plays ride along in the downloads field ("3,12") so links saved by older versions still load.
-        fun encode() = "$created|$expires|" + (if (plays > 0) "$downloads,$plays" else "$downloads") + "|$file"
+    enum class Kind { FILE, LIST, FOLDER }
+
+    /**
+     * [file] is the real path of the shared file, or of the folder for [Kind.FOLDER]; a [Kind.LIST] has its files in [items]
+     * and its name in [title]. [expires] is 0 for a link that never expires; [plays] counts page loads.
+     */
+    data class Share(
+        val token: String,
+        val file: String,
+        val created: Long,
+        val expires: Long,
+        val downloads: Int,
+        val plays: Int = 0,
+        val kind: Kind = Kind.FILE,
+        val items: List<String> = emptyList(),
+        val title: String = "",
+    ) {
+        // Plays ride along in the downloads field ("3,12") and the kind in the path field, so links saved by older versions still load.
+        fun encode(): String {
+            val target = when (kind) {
+                Kind.FILE -> file
+                Kind.FOLDER -> FOLDER_MARK + file
+                Kind.LIST -> LIST_MARK + (listOf(title) + items).joinToString("\n")
+            }
+            return "$created|$expires|" + (if (plays > 0) "$downloads,$plays" else "$downloads") + "|$target"
+        }
 
         companion object {
+            // A real path never starts with '?', so these can't be mistaken for one.
+            private const val FOLDER_MARK = "?folder\n"
+            private const val LIST_MARK = "?list\n"
+
             fun decode(token: String, s: String): Share? {
                 val p = s.split('|', limit = 4)
                 if (p.size != 4) return null
                 val counts = p[2].split(',', limit = 2)
-                return Share(
+                val share = Share(
                     token, p[3],
                     p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: return null,
                     counts[0].toIntOrNull() ?: return null, counts.getOrNull(1)?.let { it.toIntOrNull() ?: return null } ?: 0,
                 )
+                return when {
+                    p[3].startsWith(FOLDER_MARK) -> share.copy(kind = Kind.FOLDER, file = p[3].removePrefix(FOLDER_MARK))
+                    p[3].startsWith(LIST_MARK) -> p[3].removePrefix(LIST_MARK).split('\n').let { l ->
+                        share.copy(kind = Kind.LIST, file = "", title = l[0], items = l.drop(1))
+                    }
+                    else -> share
+                }
             }
         }
     }
+
+    /** What the Links list shows about a link: [size] and [count] cover what a list or folder offers right now. */
+    data class Info(val name: String, val path: String?, val size: Long, val count: Int, val missing: Boolean, val media: Boolean)
 
     private val random = SecureRandom()
     private var cache: MutableMap<String, Share>? = null
@@ -58,25 +98,67 @@ class Shares(
 
     private fun expired(s: Share) = s.expires != 0L && s.expires <= now()
 
-    /** Makes a link for the file at virtual [path], valid for [days] (0 = for ever); null when that is not a file. */
-    fun create(path: String, days: Int): Share? {
-        val node = fs.resolve(path) as? Node.Item ?: return null
-        return createForFile(node.file, days)
-    }
+    private fun onDrive(f: File) = fs.drives().any { FileOps.isInside(f, it.root) }
 
-    /** The same for a real path on a connected drive ("/storage/1A2B-3C4D/a.zip"). */
+    // Dot files (trash, pending downloads, NasSaver's own unfinished uploads) never go on a list or folder page.
+    private fun listed(f: File) = !f.name.startsWith('.') && '\n' !in f.path
+
+    private fun servable(f: File) = f.isFile && listed(f) && onDrive(f)
+
+    private fun playable(f: File) = isMedia(f.name) && servable(f)
+
+    private fun resolve(path: String): File? = (fs.resolve(path) as? Node.Item)?.file?.absoluteFile?.normalize()
+
+    /** Stores a new link valid for [days] (0 = for ever) that [make] builds from its token, creation and expiry times. */
     @Synchronized
-    fun createForFile(file: File, days: Int): Share? {
-        val f = file.absoluteFile.normalize()
-        if (days < 0 || days > MAX_DAYS || !f.isFile || FileOps.isHidden(f.name)) return null
-        if (fs.drives().none { FileOps.isInside(f, it.root) }) return null
+    private fun add(days: Int, what: String, make: (token: String, created: Long, expires: Long) -> Share): Share? {
+        if (days < 0 || days > MAX_DAYS) return null
         val t = now()
         val token = ByteArray(TOKEN_BYTES).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        val share = Share(token, f.path, t, if (days > 0) t + days * DAY_MS else 0L, 0)
+        val share = make(token, t, if (days > 0) t + days * DAY_MS else 0L)
         all()[token] = share
         persist()
-        log("share link created for ${f.name}" + if (days > 0) " ($days days)" else "")
+        log("share link created for $what" + if (days > 0) " ($days days)" else "")
         return share
+    }
+
+    /** Makes a link for the file at virtual [path], valid for [days] (0 = for ever); null when that is not a file. */
+    fun create(path: String, days: Int): Share? = resolve(path)?.let { createForFile(it, days) }
+
+    /** The same for a real path on a connected drive ("/storage/1A2B-3C4D/a.zip"). */
+    fun createForFile(file: File, days: Int): Share? {
+        val f = file.absoluteFile.normalize()
+        if (!f.isFile || FileOps.isHidden(f.name) || !onDrive(f)) return null
+        return add(days, f.name) { token, t, exp -> Share(token, f.path, t, exp, 0) }
+    }
+
+    /** A live link to the videos and music directly in the folder at virtual [path]; null when that is not a folder on a drive. */
+    fun createFolder(path: String, days: Int): Share? = resolve(path)?.let { createForFolder(it, days) }
+
+    /** The same for a real folder path. */
+    fun createForFolder(dir: File, days: Int): Share? {
+        val d = dir.absoluteFile.normalize()
+        if (!d.isDirectory || FileOps.isHidden(d.name) || !onDrive(d)) return null
+        return add(days, "folder ${d.name}") { token, t, exp -> Share(token, d.path, t, exp, 0, kind = Kind.FOLDER) }
+    }
+
+    /**
+     * A fixed list of the videos and music among the files at virtual [paths]; anything else is left out.
+     * Null when none of them plays or there are more than [MAX_ITEMS].
+     */
+    fun createList(paths: List<String>, title: String, days: Int): Share? {
+        val files = paths.mapNotNull(::resolve).filter(::playable).distinct()
+        if (files.isEmpty() || files.size > MAX_ITEMS) return null
+        val audio = files.count { Mime.of(it.name).startsWith("audio/") }
+        val noun = when (audio) {
+            0 -> "video"
+            files.size -> "song"
+            else -> "file"
+        } + if (files.size == 1) "" else "s"
+        val name = title.replace(Regex("\\s+"), " ").trim().take(MAX_TITLE).ifEmpty { "${files.size} $noun" }
+        return add(days, "\"$name\" (${files.size} files)") { token, t, exp ->
+            Share(token, "", t, exp, 0, kind = Kind.LIST, items = files.map { it.path }, title = name)
+        }
     }
 
     /** Every link that has not expired; expired ones are dropped for good. */
@@ -90,7 +172,7 @@ class Shares(
     fun delete(token: String): Boolean {
         val removed = all().remove(token) ?: return false
         persist()
-        log("share link deleted for ${File(removed.file).name}")
+        log("share link deleted for ${titleOf(removed)}")
         return true
     }
 
@@ -105,30 +187,78 @@ class Shares(
     }
 
     /** The shared file, while it still exists on a connected drive. */
-    fun fileOf(share: Share): File? = File(share.file).takeIf { f -> f.isFile && fs.drives().any { FileOps.isInside(f, it.root) } }
+    fun fileOf(share: Share): File? = File(share.file).takeIf { share.kind == Kind.FILE && it.isFile && onDrive(it) }
 
-    /** Where the shared file is in the web page ("/USB drive/a.zip"); null when its drive is not connected. */
+    /** A folder link's folder, while it still exists on a connected drive. */
+    fun folderOf(share: Share): File? = File(share.file).takeIf { share.kind == Kind.FOLDER && it.isDirectory && onDrive(it) }
+
+    /** Where the shared file or folder is in the web page ("/USB drive/a.zip"); null for a list, or when its drive is not connected. */
     fun pathOf(share: Share): String? {
+        if (share.kind == Kind.LIST) return null
         val f = File(share.file).absoluteFile.normalize()
         val drive = fs.drives().firstOrNull { FileOps.isInside(f, it.root) } ?: return null
         val rel = f.path.removePrefix(drive.root.absoluteFile.normalize().path).trim(File.separatorChar).replace(File.separatorChar, '/')
         return "/" + drive.name + if (rel.isEmpty()) "" else "/$rel"
     }
 
+    /** The name people see: the file's, the folder's (as the web page names it) or the list's title. */
+    fun titleOf(share: Share): String = when (share.kind) {
+        Kind.FILE -> File(share.file).name
+        Kind.FOLDER -> pathOf(share)?.substringAfterLast('/') ?: File(share.file).name
+        Kind.LIST -> share.title
+    }
+
+    /** What a list or folder link offers now: each item's path under the link ("2/a.mp4" or "a.mp4") with its file. */
+    fun itemsOf(share: Share): List<Pair<String, File>> = when (share.kind) {
+        Kind.FILE -> emptyList()
+        Kind.LIST -> share.items.mapIndexedNotNull { i, p -> File(p).takeIf(::playable)?.let { "$i/" + Http.encodePath(it.name) to it } }
+        Kind.FOLDER -> folderOf(share)?.listFiles().orEmpty().filter(::playable)
+            .sortedBy { it.name.lowercase(Locale.ROOT) }.map { Http.encodePath(it.name) to it }
+    }
+
+    fun infoOf(share: Share): Info {
+        if (share.kind == Kind.FILE) {
+            val f = fileOf(share)
+            return Info(titleOf(share), pathOf(share), f?.length() ?: 0, 1, f == null, isMedia(share.file))
+        }
+        val items = itemsOf(share)
+        val missing = if (share.kind == Kind.FOLDER) folderOf(share) == null else items.isEmpty()
+        return Info(titleOf(share), pathOf(share), items.sumOf { it.second.length() }, items.size, missing, true)
+    }
+
+    /** One item of a list ("2" or "2/name") or folder ("name") link: only its videos and music. */
+    private fun itemOf(share: Share, sub: String): File? = when (share.kind) {
+        Kind.FILE -> null
+        Kind.LIST -> sub.substringBefore('/').toIntOrNull()?.let { share.items.getOrNull(it) }?.let(::File)?.takeIf(::playable)
+        Kind.FOLDER -> folderOf(share)?.let { dir -> File(dir, sub).absoluteFile.normalize().takeIf { it.parentFile == dir && playable(it) } }
+    }
+
     /**
-     * The public route: [rest] is what follows "/s/", the token and optionally "/file name". Sends that file only.
+     * The public route: [rest] is what follows "/s/": the token, then optionally a file name, or an item of a list or folder.
      * For a video or music file a browser opening the link gets a watch page, and "?play" streams the file inline;
      * "?dl=1", HEAD and download apps (no text/html in Accept) get the plain download, as does every other file.
+     * A list or folder link opens a page that plays its items one after the other.
      */
     fun serve(req: Request, rest: String): Response {
         if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD")
-        val share = find(rest.substringBefore('/')) ?: return notFound()
-        val f = fileOf(share) ?: return notFound()
+        val token = rest.substringBefore('/')
+        val share = find(token) ?: return notFound()
+        if (share.kind == Kind.FILE) return fileOf(share)?.let { serveFile(req, share, it) } ?: notFound()
+        val sub = rest.substringAfter('/', "")
+        if (sub.isNotEmpty()) return itemOf(share, sub)?.let { serveFile(req, share, it) } ?: notFound()
+        if (share.kind == Kind.FOLDER && folderOf(share) == null) return notFound()
+        // The page's links are relative to "/s/<token>/".
+        if (!rest.endsWith('/')) return Response.redirect(PREFIX + token + "/").header("Cache-Control", "no-store")
+        if (req.method == "GET") counted(share.token, play = true)
+        return SharePages.collection(titleOf(share), itemsOf(share))
+    }
+
+    private fun serveFile(req: Request, share: Share, f: File): Response {
         val type = Mime.of(f.name)
-        val media = (type.startsWith("video/") || type.startsWith("audio/")) && !req.query.containsKey("dl")
+        val media = isMedia(f.name) && !req.query.containsKey("dl")
         if (media && opensAsPage(req)) {
             counted(share.token, play = true)
-            return watchPage(f, type)
+            return SharePages.watch(f, type)
         }
         return send(req, share, f, type.takeIf { media && req.query.containsKey("play") })
     }
@@ -170,42 +300,6 @@ class Shares(
 
     private fun notFound() = Response.text(404, "This link does not exist or has expired.\n").header("Cache-Control", "no-store")
 
-    /**
-     * A small page that plays the file. It only points at its own link ("?play" and "?dl=1" keep the path),
-     * so nothing else on the NAS can be reached from it.
-     */
-    private fun watchPage(f: File, type: String): Response {
-        val name = esc(f.name)
-        val tag = if (type.startsWith("audio/")) "audio" else "video"
-        val html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>$name</title><style>
-:root{color-scheme:dark;--bg:#0f1115;--card:#181b21;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2f37;--accent:#2563eb;--bad:#f87171}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(1100px,calc(100vw - 32px));box-sizing:border-box;margin:16px 0}
-h1{font-size:20px;margin:0 0 2px;overflow-wrap:anywhere}p{color:var(--muted);margin:0 0 14px}
-video{display:block;width:100%;max-height:75vh;background:#000;border-radius:10px}audio{display:block;width:100%}
-a.btn{display:block;margin-top:16px;padding:11px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-align:center;text-decoration:none}
-:focus-visible{outline:3px solid var(--fg);outline-offset:3px}.err{color:var(--bad);margin:12px 0 0}
-</style></head><body><div class="card"><h1>$name</h1><p>${Spaces.size(f.length())}</p>
-<$tag id="m" controls playsinline preload="metadata" src="?play"></$tag>
-<p id="e" class="err" hidden>Your browser can't play this format. Tap Download instead.</p>
-<a class="btn" href="?dl=1">Download</a></div><script>
-const m=document.getElementById('m'),bad=()=>{document.getElementById('e').hidden=false};
-m.addEventListener('error',bad);if(m.error)bad();
-</script></body></html>"""
-        return Response.html(200, html)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("X-Robots-Tag", "noindex")
-            .header("Cache-Control", "private, no-store")
-            .header("Referrer-Policy", "no-referrer")
-            .header("X-Frame-Options", "DENY")
-            .header(
-                "Content-Security-Policy",
-                "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
-                    "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-            )
-    }
-
     private fun skip(input: InputStream, n: Long) {
         var left = n
         while (left > 0) {
@@ -218,11 +312,16 @@ m.addEventListener('error',bad);if(m.error)bad();
     companion object {
         const val PREFIX = "/s/"
 
-        private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+        /** The link's path on this server: "/s/<token>/<file name>", or "/s/<token>/" for a list or folder. */
+        fun urlOf(share: Share) =
+            PREFIX + share.token + "/" + if (share.kind == Kind.FILE) Http.encodePath(File(share.file).name) else ""
 
-        /** The link's path on this server: "/s/<token>/<file name>". */
-        fun urlOf(share: Share) = PREFIX + share.token + "/" + Http.encodePath(File(share.file).name)
+        /** Videos and music: what plays in the browser. */
+        fun isMedia(name: String) = Mime.of(name).let { it.startsWith("video/") || it.startsWith("audio/") }
+
         const val MAX_DAYS = 3650
+        const val MAX_ITEMS = 500
+        private const val MAX_TITLE = 100
         private const val TOKEN_BYTES = 16
         private const val DAY_MS = 24L * 60 * 60 * 1000
     }

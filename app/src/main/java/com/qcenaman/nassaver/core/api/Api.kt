@@ -3,7 +3,6 @@ package com.qcenaman.nassaver.core.api
 import com.qcenaman.nassaver.core.PcWaker
 import com.qcenaman.nassaver.core.fs.DriveNames
 import com.qcenaman.nassaver.core.fs.FileOps
-import com.qcenaman.nassaver.core.fs.Mime
 import com.qcenaman.nassaver.core.fs.VirtualFs
 import com.qcenaman.nassaver.core.fs.VirtualFs.Node
 import com.qcenaman.nassaver.core.http.Request
@@ -58,7 +57,10 @@ class Api(
         return Response.json(400, "{\"error\":" + Json.str(error) + "}")
     }
 
-    /** GET lists the links; POST ?path=&days= makes one; DELETE ?token= removes one. */
+    /**
+     * GET lists the links; DELETE ?token= removes one. POST ?path=&days= makes one for a file, with &kind=folder for a
+     * folder, and ?kind=list&title=&days= for the videos and music whose paths are the body's lines.
+     */
     private fun shares(req: Request, shares: Shares): Response {
         if (req.method == "GET") {
             return Response.json(
@@ -75,22 +77,27 @@ class Api(
         }
         val days = req.query["days"].orEmpty().ifEmpty { "0" }.toIntOrNull()
         if (days == null || days < 0 || days > Shares.MAX_DAYS) return Response.json(400, "{\"error\":\"days must be 0 to ${Shares.MAX_DAYS}\"}")
-        val share = shares.create(req.query["path"].orEmpty(), days)
-            ?: return Response.json(400, "{\"error\":\"only a file can get a link\"}")
+        val share = when (req.query["kind"]) {
+            "folder" -> shares.createFolder(req.query["path"].orEmpty(), days)
+                ?: return Response.json(400, "{\"error\":\"only a folder on a drive can get a folder link\"}")
+            "list" -> shares.createList(req.bodyText(LIST_BODY_MAX).lines().filter { it.isNotBlank() }, req.query["title"].orEmpty(), days)
+                ?: return Response.json(400, "{\"error\":\"pick 1 to ${Shares.MAX_ITEMS} videos or songs\"}")
+            else -> shares.create(req.query["path"].orEmpty(), days)
+                ?: return Response.json(400, "{\"error\":\"only a file can get a link\"}")
+        }
         return Response.json(201, shareJson(shares, share))
     }
 
     private fun shareJson(shares: Shares, s: Shares.Share): String {
-        val name = File(s.file).name
-        val file = shares.fileOf(s)
+        val info = shares.infoOf(s)
         return "{\"token\":" + Json.str(s.token) +
+            ",\"kind\":" + Json.str(s.kind.name.lowercase(Locale.ROOT)) +
             ",\"url\":" + Json.str(Shares.urlOf(s)) +
             ",\"link\":" + (publicUrl()?.let { Json.str(it + Shares.urlOf(s)) } ?: "null") +
-            ",\"name\":" + Json.str(name) +
-            ",\"path\":" + (shares.pathOf(s)?.let(Json::str) ?: "null") +
-            ",\"size\":" + (file?.length() ?: 0) +
-            ",\"missing\":" + (file == null) +
-            ",\"media\":" + Mime.of(name).let { it.startsWith("video/") || it.startsWith("audio/") } +
+            ",\"name\":" + Json.str(info.name) +
+            ",\"path\":" + (info.path?.let(Json::str) ?: "null") +
+            ",\"size\":" + info.size + ",\"count\":" + info.count +
+            ",\"missing\":" + info.missing + ",\"media\":" + info.media +
             ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + ",\"plays\":" + s.plays + "}"
     }
 
@@ -175,6 +182,9 @@ class Api(
         is Node.Item -> node.path
     }
 }
+
+/** Most bytes of file paths a list link may be made from. */
+private const val LIST_BODY_MAX = 256 * 1024
 
 object Json {
     fun str(s: String): String = buildString(s.length + 2) {

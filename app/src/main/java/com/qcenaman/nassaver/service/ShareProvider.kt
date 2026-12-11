@@ -42,8 +42,9 @@ class ShareProvider : ContentProvider() {
                 val path = arg.orEmpty()
                 // A path as the web page shows it ("/TV storage/a.zip"), or the real one ("/storage/emulated/0/a.zip").
                 val share = if (days !in 0..Shares.MAX_DAYS) null else shares.create(path, days) ?: shares.createForFile(File(path), days)
+                    ?: shares.createFolder(path, days) ?: shares.createForFolder(File(path), days)
                 if (share == null) {
-                    out.putString("error", "only a file on a shared drive can get a link; days is 0 (for ever) to ${Shares.MAX_DAYS}")
+                    out.putString("error", "only a file or folder on a shared drive can get a link; days is 0 (for ever) to ${Shares.MAX_DAYS}")
                 } else {
                     out.putString("url", Shares.urlOf(share))
                     // The address to hand out; empty while the public address is not up.
@@ -53,7 +54,9 @@ class ShareProvider : ContentProvider() {
                 }
             }
             "list" -> shares.list().forEachIndexed { i, s ->
-                out.putString("link$i", "${Shares.urlOf(s)} downloads=${s.downloads} plays=${s.plays} expires=${s.expires} file=${s.file}")
+                val kind = if (s.kind == Shares.Kind.FILE) "" else "kind=${s.kind.name.lowercase()} items=${shares.itemsOf(s).size} "
+                val target = if (s.kind == Shares.Kind.LIST) s.title else s.file
+                out.putString("link$i", "${Shares.urlOf(s)} ${kind}downloads=${s.downloads} plays=${s.plays} expires=${s.expires} file=$target")
             }
             "delete" -> out.putBoolean("deleted", shares.delete(arg.orEmpty()))
             "folder" -> {

@@ -29,7 +29,7 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .spacer{flex:1}
 .muted{color:var(--muted)}
 .list{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.row{display:grid;grid-template-columns:28px 28px minmax(0,1fr) 90px 160px 36px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid var(--line);cursor:pointer}
+.row{display:grid;grid-template-columns:28px 28px minmax(0,1fr) 90px 160px 36px 36px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid var(--line);cursor:pointer}
 .row:first-child{border-top:0}
 .row:hover{background:var(--hover)}
 .row.head{cursor:default;font-size:13px;color:var(--muted);background:transparent}
@@ -40,8 +40,9 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .row .sub{display:none;font-size:12px;color:var(--muted)}
 .row .sz,.row .dt{font-size:13px;color:var(--muted);text-align:right;white-space:nowrap}
 .row input[type=checkbox]{width:17px;height:17px;margin:0;cursor:pointer}
-.more{border:0;background:transparent;font-size:18px;cursor:pointer;border-radius:6px;padding:2px 8px;color:var(--muted)}
-.more:hover{background:var(--line)}
+.more,.shr{border:0;background:transparent;font-size:18px;cursor:pointer;border-radius:6px;padding:2px 8px;color:var(--muted)}
+.more:hover,.shr:hover{background:var(--line)}
+.shr{font-size:15px}
 .drive{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:center;padding:14px;border-top:1px solid var(--line);cursor:pointer}
 .drive:first-child{border-top:0}
 .drive:hover{background:var(--hover)}
@@ -69,6 +70,7 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .dialog .folders div:hover{background:var(--hover)}
 .dialog .act{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px}
 .dialog .share{padding:4px 16px 8px}
+.dialog .share label{display:block;margin-bottom:8px}
 .dialog .share select,.dialog .share input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .dialog .share input{width:100%;box-sizing:border-box;margin-top:8px}
 .dialog .links{overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);min-height:120px}
@@ -85,7 +87,7 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 footer{max-width:1100px;margin:0 auto;padding:0 16px 30px;font-size:13px}
 footer a{color:var(--muted)}
 @media (max-width:640px){
- .row{grid-template-columns:26px 26px minmax(0,1fr) 34px}
+ .row{grid-template-columns:26px 26px minmax(0,1fr) 34px 34px}
  .row .sz,.row .dt,.row.head{display:none}
  .row .sub{display:block}
  .hide-sm{display:none}
@@ -176,7 +178,7 @@ function toolbar(){
   const atRoot = cur === '/';
   if (selected.size) {
     const s = document.createElement('span'); s.textContent = selected.size + ' selected'; t.append(s);
-    btn('Download', downloadSelected); btn('Move', () => moveItems([...selected])); btn('Delete', () => deleteItems([...selected]), 'danger');
+    btn('🔗 Share', shareSelected); btn('Download', downloadSelected); btn('Move', () => moveItems([...selected])); btn('Delete', () => deleteItems([...selected]), 'danger');
     btn('Clear', () => { selected.clear(); render(); });
     return;
   }
@@ -213,7 +215,7 @@ function renderRows(items, isSearch){
   const l = $('#list');
   const head = document.createElement('div'); head.className = 'row head';
   const arrow = k => sort.key === k ? (sort.dir > 0 ? ' ▲' : ' ▼') : '';
-  head.innerHTML = `<span></span><span></span><span data-k="name">Name${arrow('name')}</span><span data-k="size" style="text-align:right">Size${arrow('size')}</span><span data-k="mtime" style="text-align:right">Modified${arrow('mtime')}</span><span></span>`;
+  head.innerHTML = `<span></span><span></span><span data-k="name">Name${arrow('name')}</span><span data-k="size" style="text-align:right">Size${arrow('size')}</span><span data-k="mtime" style="text-align:right">Modified${arrow('mtime')}</span><span></span><span></span>`;
   if (!isSearch) head.querySelectorAll('[data-k]').forEach(s => s.onclick = () => { const k = s.dataset.k; sort = {key:k, dir: sort.key === k ? -sort.dir : 1}; render(); });
   l.append(head);
   if (!items.length) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = isSearch ? 'Nothing found.' : 'This folder is empty. Drop files here to upload.'; l.append(e); return; }
@@ -221,12 +223,13 @@ function renderRows(items, isSearch){
     const p = isSearch ? e.path : join(cur, e.name);
     const row = document.createElement('div'); row.className = 'row' + (selected.has(p) ? ' sel' : '');
     const meta = (e.dir ? '' : size(e.size) + ' · ') + date(e.mtime);
-    row.innerHTML = `<input type="checkbox" ${selected.has(p) ? 'checked' : ''}><span class="ic">${icon(e)}</span><div style="min-width:0"><div class="nm"></div><div class="sub"></div></div><span class="sz">${e.dir ? '' : size(e.size)}</span><span class="dt">${date(e.mtime)}</span><button class="more" title="More">⋮</button>`;
+    row.innerHTML = `<input type="checkbox" ${selected.has(p) ? 'checked' : ''}><span class="ic">${icon(e)}</span><div style="min-width:0"><div class="nm"></div><div class="sub"></div></div><span class="sz">${e.dir ? '' : size(e.size)}</span><span class="dt">${date(e.mtime)}</span><button class="shr" title="${e.dir ? 'Share folder link' : 'Share link'}">🔗</button><button class="more" title="More">⋮</button>`;
     row.querySelector('.nm').textContent = e.name;
     row.querySelector('.sub').textContent = isSearch ? parentOf(p) + ' · ' + meta : meta;
     const cb = row.querySelector('input');
     cb.onclick = ev => { ev.stopPropagation(); cb.checked ? selected.add(p) : selected.delete(p); results ? (row.classList.toggle('sel', cb.checked), toolbar()) : render(); };
     row.querySelector('.more').onclick = ev => { ev.stopPropagation(); openMenu(ev, e, p, items, isSearch); };
+    row.querySelector('.shr').onclick = ev => { ev.stopPropagation(); e.dir ? shareFolder(p) : shareFile(p); };
     row.onclick = () => open(e, p, items, isSearch);
     l.append(row);
   }
@@ -259,7 +262,7 @@ function openMenu(ev, e, p, items, isSearch){
   add(e.dir ? 'Open' : 'Open / play', () => open(e, p, items, isSearch));
   if (isSearch) add('Show in folder', () => go(parentOf(p)));
   if (!e.dir) add('Download', () => download(p));
-  if (!e.dir) add('Share link', () => shareFile(p));
+  add(e.dir ? 'Share folder link' : 'Share link', () => e.dir ? shareFolder(p) : shareFile(p));
   add('Rename', () => rename(p));
   add('Move', () => moveItems([p]));
   add('Delete', () => deleteItems([p]));
@@ -270,7 +273,7 @@ function openMenu(ev, e, p, items, isSearch){
   ev.stopPropagation();
 }
 
-async function sharesReq(method, params){ const r = await fetch('/api/shares?' + new URLSearchParams(params || {}), {method, headers:{'X-NasSaver':'1'}}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
+async function sharesReq(method, params, body){ const r = await fetch('/api/shares?' + new URLSearchParams(params || {}), {method, headers:{'X-NasSaver':'1'}, body}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
 const shareUrl = s => s.link || (location.origin + s.url);
 const HOME_ONLY = 'The public address is not up right now: links only open at home or over Tailscale.';
 const expiryText = s => s.expires ? 'works until ' + date(s.expires) : 'never expires';
@@ -281,8 +284,11 @@ function copyText(text){
   let done = false; try { done = document.execCommand('copy'); } catch (e) {} i.remove(); done ? ok() : bad();
 }
 function dialog(html){ const d = document.createElement('div'); d.className = 'dialog'; d.innerHTML = '<div class="box">' + html + '</div>'; document.body.append(d); return d; }
-function shareFile(p){
-  const d = dialog(`<h3>Share link for "${esc(baseName(p))}"</h3><div class="where">Anyone who has the link can ${['video', 'audio'].includes(kindOf(p)) ? 'watch or download' : 'download'} this one file, without the login.</div><div class="share"><label>Link works for <select><option value="0">ever</option><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label><input class="url" readonly hidden></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="ok">Create link</button></div>`);
+// One dialog for every kind of link: make(days, title) creates it; title is null when the link has no title to set.
+function shareDialog(heading, where, make, title){
+  const d = dialog(`<h3></h3><div class="where"></div><div class="share">${title == null ? '' : '<label>Title<input class="ttl" maxlength="100"></label>'}<label>Link works for <select><option value="0">ever</option><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label><input class="url" readonly hidden></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="ok">Create link</button></div>`);
+  d.querySelector('h3').textContent = heading; d.querySelector('.where').textContent = where;
+  if (title != null) d.querySelector('.ttl').value = title;
   let made = null;
   d.onclick = async ev => {
     const a = ev.target.dataset && ev.target.dataset.a;
@@ -290,31 +296,54 @@ function shareFile(p){
     if (a !== 'ok') return;
     if (made) return copyText(shareUrl(made));
     try {
-      made = await sharesReq('POST', {path: p, days: d.querySelector('select').value});
+      made = await make(d.querySelector('select').value, title == null ? '' : d.querySelector('.ttl').value);
       const u = d.querySelector('.url'); u.value = shareUrl(made); u.hidden = false; u.select();
-      d.querySelector('label').hidden = true; d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.' + (made.link ? '' : ' ' + HOME_ONLY);
+      d.querySelectorAll('.share label').forEach(l => l.hidden = true); d.querySelector('.where').textContent = 'Link created; it ' + expiryText(made) + '.' + (made.link ? '' : ' ' + HOME_ONLY);
       ev.target.textContent = 'Copy link';
     } catch (e) { toast(e.message, true); }
   };
 }
+const playable = p => ['video', 'audio'].includes(kindOf(p));
+function shareFile(p){
+  shareDialog(`Share link for "${baseName(p)}"`, `Anyone who has the link can ${playable(p) ? 'watch or download' : 'download'} this one file, without the login.`,
+    days => sharesReq('POST', {path: p, days}));
+}
+function shareFolder(p){
+  shareDialog(`Share folder "${baseName(p)}"`, 'Anyone who has the link can watch or download the videos and music in this folder, including ones added later, without the login. Its subfolders and other files stay private.',
+    days => sharesReq('POST', {kind: 'folder', path: p, days}));
+}
+function shareSelected(){
+  const shown = results ? results.items.map(e => ({e, p: e.path})) : sorted(entries).map(e => ({e, p: join(cur, e.name)}));
+  const files = shown.filter(x => selected.has(x.p) && !x.e.dir).map(x => x.p);
+  if (files.length === 1 && selected.size === 1) return shareFile(files[0]);
+  const media = files.filter(playable);
+  if (!media.length) return toast('Pick videos or music to share them with one link.', true);
+  const left = selected.size - media.length, n = media.length;
+  shareDialog(`Share ${n} ${n === 1 ? 'file' : 'files'} with one link`,
+    `Anyone who has the link can watch or download ${n === 1 ? 'this file' : 'these ' + n + ' files'}, one after the other, without the login.` +
+      (left ? ` ${left} other ${left === 1 ? 'item is' : 'items are'} left out: only videos and music go in.` : ''),
+    (days, title) => sharesReq('POST', {kind: 'list', title, days}, media.join('\n')), results ? '' : baseName(cur));
+}
 function showLinks(){
-  const d = dialog(`<h3>Share links</h3><div class="where">Each link lets anyone watch or download one file, without the login. Make one from a file's menu: Share link.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
+  const d = dialog(`<h3>Share links</h3><div class="where">Each link lets anyone watch or download what you shared, without the login. Make one with the 🔗 next to a file or folder, or tick several files and tap Share.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
   const f = d.querySelector('.links');
   const show = async () => {
     f.innerHTML = '<div class="muted">Loading…</div>';
     try {
       const j = await sharesReq('GET'); f.innerHTML = '';
-      d.querySelector('.where').textContent = j.public ? 'Each link lets anyone watch or download one file, without the login, from anywhere: ' + j.public : HOME_ONLY;
+      d.querySelector('.where').textContent = j.public ? 'Each link lets anyone watch or download what you shared, without the login, from anywhere: ' + j.public : HOME_ONLY;
       if (!j.shares.length) { f.innerHTML = '<div class="muted">No links yet.</div>'; return; }
       j.shares.forEach(s => {
         const r = document.createElement('div'); r.className = 'link';
         r.innerHTML = '<div class="txt"><div class="nm"></div><div class="sub"></div></div><button class="btn">Copy</button><button class="btn danger">Delete</button>';
-        r.querySelector('.nm').textContent = s.name; r.querySelector('.nm').title = s.path || s.name;
-        r.querySelector('.sub').textContent = (s.missing ? 'file missing or drive not connected' : size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + expiryText(s);
+        r.querySelector('.nm').textContent = (s.kind === 'folder' ? '📁 ' : s.kind === 'list' ? '🎞️ ' : '') + s.name; r.querySelector('.nm').title = s.path || s.name;
+        const gone = s.kind === 'folder' ? 'folder missing or drive not connected' : s.kind === 'list' ? 'files no longer available' : 'file missing or drive not connected';
+        const what = s.kind === 'file' ? '' : s.count + (s.count === 1 ? ' item, ' : ' items, ');
+        r.querySelector('.sub').textContent = (s.missing ? gone : what + size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + expiryText(s);
         const [copy, del] = r.querySelectorAll('button');
         copy.onclick = () => copyText(shareUrl(s));
         del.onclick = async () => {
-          if (!confirm('Delete the link for "' + s.name + '"? The file itself stays.')) return;
+          if (!confirm('Delete the link for "' + s.name + '"? ' + (s.kind === 'file' ? 'The file itself stays.' : 'The files themselves stay.'))) return;
           try { await sharesReq('DELETE', {token: s.token}); toast('Link deleted'); show(); } catch (e) { toast(e.message, true); }
         };
         f.append(r);
@@ -376,7 +405,7 @@ function moveItems(paths){
 // ---- preview ----
 function preview(list, i){
   const o = document.createElement('div'); o.className = 'overlay';
-  o.innerHTML = '<div class="bar2"><span class="t"></span><button data-a="prev">‹</button><button data-a="next">›</button><a data-a="dl">Download</a><button data-a="close">✕</button></div><div class="stage"></div>';
+  o.innerHTML = '<div class="bar2"><span class="t"></span><button data-a="prev">‹</button><button data-a="next">›</button><button data-a="share" title="Share link">🔗 Share</button><a data-a="dl">Download</a><button data-a="close">✕</button></div><div class="stage"></div>';
   document.body.append(o);
   const show = async () => {
     const p = list[i], k = kindOf(p), st = o.querySelector('.stage');
@@ -393,7 +422,7 @@ function preview(list, i){
   const step = d => { i = (i + d + list.length) % list.length; show(); };
   const key = ev => { if (ev.key === 'Escape') close(); else if (ev.key === 'ArrowRight' && list.length > 1) step(1); else if (ev.key === 'ArrowLeft' && list.length > 1) step(-1); };
   document.addEventListener('keydown', key);
-  o.onclick = ev => { const a = ev.target.dataset.a; if (a === 'close' || ev.target.classList.contains('stage')) close(); else if (a === 'prev') step(-1); else if (a === 'next') step(1); };
+  o.onclick = ev => { const a = ev.target.dataset.a; if (a === 'close' || ev.target.classList.contains('stage')) close(); else if (a === 'prev') step(-1); else if (a === 'next') step(1); else if (a === 'share') shareFile(list[i]); };
   show();
 }
 
