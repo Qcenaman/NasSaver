@@ -150,7 +150,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-appl
 header{display:flex;align-items:center;height:56px;padding:0 20px}
 .brand{display:flex;align-items:center;gap:8px;font-size:18px;font-weight:700;letter-spacing:-.2px}.brand svg{flex:none}
 main{max-width:1280px;margin:0 auto;padding:0 20px 40px;display:grid;gap:0 24px;grid-template-columns:minmax(0,1fr);align-items:start}
-.list main{grid-template-columns:minmax(0,1fr) 360px}
+.list main{grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:auto auto 1fr}
 .stage{grid-column:1;border-radius:12px;overflow:hidden;background:#000}
 .info{grid-column:1;min-width:0}
 .side{grid-column:2;grid-row:1/span 3;min-width:0}
@@ -184,7 +184,7 @@ h1{font-size:20px;line-height:1.3;margin:12px 0 4px;overflow-wrap:anywhere}
 .items a.on .ic{background:var(--accent)}
 .items .n{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600}.items small{display:block;font-weight:400;color:var(--muted)}
 :focus-visible{outline:3px solid var(--fg);outline-offset:2px}
-@media (max-width:999px){.list main{grid-template-columns:minmax(0,1fr)}.side,.pt-wide .side{grid-column:1;grid-row:auto;margin-top:20px}.items{max-height:none}}
+@media (max-width:999px){.list main{grid-template-columns:minmax(0,1fr);grid-template-rows:none}.side,.pt-wide .side{grid-column:1;grid-row:auto;margin-top:20px}.items{max-height:none}}
 @media (max-width:600px){header{height:48px;padding:0 12px}main{padding:0 0 32px}.stage{border-radius:0}.info,.side,#comments{padding:0 12px}.stage video{max-height:none}}
 """
 

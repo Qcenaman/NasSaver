@@ -10,8 +10,8 @@ android {
         applicationId = "com.qcenaman.nassaver"
         minSdk = 30
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.13.0"
+        versionCode = 18
+        versionName = "0.13.1"
     }
     // One keystore for every build (PC and CI) so each new APK installs over the previous one without a reinstall.
     signingConfigs {
