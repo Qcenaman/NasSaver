@@ -91,27 +91,34 @@ class Api(
     }
 
     /**
-     * A link's description and comments, for its owner: GET ?token=; POST ?token= with the description as the body,
-     * or ?token=&comments=on|off; DELETE ?token=&id= removes a comment.
+     * For the owner: a video's or song's description and comments (?path= in the web page, or ?token= of its file link),
+     * or a list or folder link's intro (?token=). GET reads; POST sets the description (the body) or ?comments=on|off;
+     * DELETE &id= removes a comment.
      */
     private fun notes(req: Request, shares: Shares): Response {
-        val token = req.query["token"].orEmpty()
         if (req.method != "GET" && req.header("x-nassaver") == null) return Response.json(403, "{\"error\":\"forbidden\"}")
-        if (!shares.has(token)) return Response.json(404, "{\"error\":\"no such link\"}")
+        val (key, file) = req.query["path"]?.let { p ->
+            val f = (fs.resolve(p) as? Node.Item)?.file?.takeIf { it.isFile && Shares.isMedia(it.name) }
+                ?: return Response.json(404, "{\"error\":\"only a video or song has a description\"}")
+            Notes.fileKey(f) to true
+        } ?: shares.noteKey(req.query["token"].orEmpty()) ?: return Response.json(404, "{\"error\":\"no such link\"}")
         val notes = shares.notes
         return when (req.method) {
-            "GET" -> Response.json(200, noteJson(notes.of(token)))
-            "POST" -> Response.json(
-                200,
-                noteJson(req.query["comments"]?.let { notes.setCommentsOn(token, it == "on") } ?: notes.describe(token, req.bodyText(DESCRIPTION_BODY_MAX))),
-            )
-            "DELETE" -> if (notes.deleteComment(token, req.query["id"].orEmpty())) Response.json(200, noteJson(notes.of(token)))
+            "GET" -> Response.json(200, noteJson(notes.of(key), file))
+            "POST" -> {
+                val on = req.query["comments"]
+                if (on != null && !file) return Response.json(400, "{\"error\":\"comments belong to each video or song\"}")
+                Response.json(200, noteJson(on?.let { notes.setCommentsOn(key, it == "on") } ?: notes.describe(key, req.bodyText(DESCRIPTION_BODY_MAX)), file))
+            }
+            "DELETE" -> if (notes.deleteComment(key, req.query["id"].orEmpty())) Response.json(200, noteJson(notes.of(key), file))
                 else Response.json(404, "{\"error\":\"no such comment\"}")
             else -> Response.text(405, "method not allowed\n")
         }
     }
 
-    private fun noteJson(n: Notes.Note): String = "{\"description\":" + Json.str(n.description) + ",\"comments_on\":" + n.commentsOn +
+    /** [file]: a video's or song's own notes; otherwise a list or folder link's intro, which has no comments. */
+    private fun noteJson(n: Notes.Note, file: Boolean): String = "{\"kind\":" + Json.str(if (file) "file" else "list") +
+        ",\"description\":" + Json.str(n.description) + ",\"comments_on\":" + n.commentsOn +
         ",\"comments\":[" + n.comments.asReversed().joinToString(",") { c ->
             "{\"id\":" + Json.str(c.id) + ",\"time\":" + c.time + ",\"ip\":" + Json.str(c.ip) + ",\"name\":" + Json.str(c.name) +
                 ",\"shown\":" + Json.str(c.shown) + ",\"text\":" + Json.str(c.text) + "}"
@@ -127,7 +134,7 @@ class Api(
             ",\"path\":" + (info.path?.let(Json::str) ?: "null") +
             ",\"size\":" + info.size + ",\"count\":" + info.count +
             ",\"missing\":" + info.missing + ",\"media\":" + info.media +
-            ",\"comments\":" + shares.notes.of(s.token).comments.size +
+            ",\"comments\":" + shares.commentsOf(s) +
             ",\"created\":" + s.created + ",\"expires\":" + s.expires + ",\"downloads\":" + s.downloads + ",\"plays\":" + s.plays + "}"
     }
 

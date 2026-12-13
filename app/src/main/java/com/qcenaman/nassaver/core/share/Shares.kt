@@ -25,8 +25,10 @@ class Shares(
     private val now: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
     notesStore: Store = Notes.Memory(),
+    /** PrivaTube's player script and its parts, by file name (from the app's web folder); null when missing. */
+    private val asset: (String) -> ByteArray? = { null },
 ) {
-    /** Each link's description and comments. */
+    /** Each video's and song's description and comments, and the intro of list and folder links. */
     val notes = Notes(notesStore, now)
 
     /** Token -> [Share.encode]; kept across restarts. */
@@ -96,6 +98,10 @@ class Shares(
     private fun all(): MutableMap<String, Share> = cache ?: LinkedHashMap<String, Share>().also { m ->
         store.load().forEach { (token, v) -> Share.decode(token, v)?.let { m[token] = it } }
         cache = m
+    }
+
+    init {
+        notes.adopt { token -> all()[token]?.takeIf { it.kind == Kind.FILE }?.let { File(it.file) } }
     }
 
     private fun persist() = store.save(all().mapValues { it.value.encode() })
@@ -180,6 +186,20 @@ class Shares(
     /** True while [token] is a link that works. */
     fun has(token: String) = find(token) != null
 
+    /**
+     * Where the owner writes about link [token]: a file link's file (true: description and comments), or a list or
+     * folder link's own intro (false: a description only). Null when there is no such link.
+     */
+    fun noteKey(token: String): Pair<String, Boolean>? = find(token)?.let { s ->
+        if (s.kind == Kind.FILE) Notes.fileKey(File(s.file)) to true else s.token to false
+    }
+
+    /** How many comments the link's videos and songs have. */
+    fun commentsOf(share: Share): Int = when (share.kind) {
+        Kind.FILE -> notes.of(Notes.fileKey(File(share.file))).comments.size
+        else -> itemsOf(share).sumOf { notes.of(Notes.fileKey(it.second)).comments.size }
+    }
+
     @Synchronized
     fun delete(token: String): Boolean {
         val removed = all().remove(token) ?: return false
@@ -255,24 +275,53 @@ class Shares(
      */
     fun serve(req: Request, rest: String, client: String = req.remote): Response {
         val token = rest.substringBefore('/')
+        if (token == ASSETS) return sendAsset(req, rest.substringAfter('/', ""))
         val share = find(token) ?: return notFound()
-        if (req.method == "POST" && req.query.containsKey("comment")) return postComment(req, share, client)
-        if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD, POST")
-        if (share.kind == Kind.FILE) return fileOf(share)?.let { serveFile(req, share, it, notes.of(share.token)) } ?: notFound()
         val sub = rest.substringAfter('/', "")
-        if (sub.isNotEmpty()) return itemOf(share, sub)?.let { serveFile(req, share, it, null) } ?: notFound()
+        // What the request is about: a file link's file or one item of a list or folder; null for a list or folder page.
+        val item = when {
+            share.kind == Kind.FILE -> fileOf(share) ?: return notFound()
+            sub.isNotEmpty() -> itemOf(share, sub) ?: return notFound()
+            else -> null
+        }
+        if (req.method == "POST" && req.query.containsKey("comment")) {
+            return if (item != null && isMedia(item.name)) postComment(req, item, client) else notFound()
+        }
+        if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD, POST")
+        if (item != null) {
+            // A list or folder page loads each item's description and comments when it plays it.
+            if (req.query.containsKey("notes") && isMedia(item.name)) {
+                return Response.json(200, SharePages.notesJson(notes.of(Notes.fileKey(item)))).header("Cache-Control", "no-store")
+            }
+            return serveFile(req, share, item)
+        }
         if (share.kind == Kind.FOLDER && folderOf(share) == null) return notFound()
         // The page's links are relative to "/s/<token>/".
         if (!rest.endsWith('/')) return Response.redirect(PREFIX + token + "/").header("Cache-Control", "no-store")
         if (req.method == "GET") counted(share.token, play = true)
-        return SharePages.collection(titleOf(share), itemsOf(share), notes.of(share.token))
+        return SharePages.collection(titleOf(share), itemsOf(share), notes.of(share.token).description)
     }
 
-    /** A visitor's comment, from a form (back to the page) or from the page's script (JSON). */
-    private fun postComment(req: Request, share: Share, client: String): Response {
+    /** PrivaTube's player script: the same for every page, so browsers keep it; gzipped when they take that. */
+    private fun sendAsset(req: Request, name: String): Response {
+        if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD")
+        val file = SharePages.ASSETS[name] ?: return notFound()
+        // ".gzip", not ".gz": Android's build takes "x.gz" in the assets for a second copy of "x" and refuses both.
+        val zipped = if (req.header("accept-encoding").orEmpty().contains("gzip")) asset("$file.gzip") else null
+        val body = zipped ?: asset(file) ?: return notFound()
+        return Response(200, Response.Body.Bytes(body))
+            .header("Content-Type", "text/javascript; charset=utf-8")
+            .header("Cache-Control", "public, max-age=31536000, immutable")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Vary", "Accept-Encoding")
+            .apply { if (zipped != null) header("Content-Encoding", "gzip") }
+    }
+
+    /** A visitor's comment on video or song [f], from a form (back to the page) or from the page's script (JSON). */
+    private fun postComment(req: Request, f: File, client: String): Response {
         val form = Http.parseQuery(req.bodyText(COMMENT_BODY_MAX))
-        val result = notes.comment(share.token, client, form["name"].orEmpty(), form["text"].orEmpty())
-        if (result is Notes.Result.Added) log("comment on ${titleOf(share)} from $client")
+        val result = notes.comment(Notes.fileKey(f), client, form["name"].orEmpty(), form["text"].orEmpty())
+        if (result is Notes.Result.Added) log("comment on ${f.name} from $client")
         if (!req.header("accept").orEmpty().contains("application/json")) {
             return Response(303).header("Location", Http.encodePath(req.path) + "#comments").header("Cache-Control", "no-store")
         }
@@ -284,12 +333,12 @@ class Shares(
         }.header("Cache-Control", "no-store")
     }
 
-    private fun serveFile(req: Request, share: Share, f: File, note: Notes.Note?): Response {
+    private fun serveFile(req: Request, share: Share, f: File): Response {
         val type = Mime.of(f.name)
         val media = isMedia(f.name) && !req.query.containsKey("dl")
         if (media && opensAsPage(req)) {
             counted(share.token, play = true)
-            return SharePages.watch(f, type, note)
+            return SharePages.watch(f, type, notes.of(Notes.fileKey(f)))
         }
         return send(req, share, f, type.takeIf { media && req.query.containsKey("play") })
     }
@@ -342,6 +391,9 @@ class Shares(
 
     companion object {
         const val PREFIX = "/s/"
+
+        /** "/s/_/…": PrivaTube's own files; a link token is hex, so it can never be "_". */
+        const val ASSETS = "_"
 
         /** The link's path on this server: "/s/<token>/<file name>", or "/s/<token>/" for a list or folder. */
         fun urlOf(share: Share) =

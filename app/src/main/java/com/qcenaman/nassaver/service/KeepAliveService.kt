@@ -110,7 +110,7 @@ class KeepAliveService : Service() {
         shares = ShareLinks.get(this)
         val router = Router(
             auth = auth,
-            dav = WebDav(fs, log = { log.add(it) }),
+            dav = WebDav(fs, log = { log.add(it) }, moved = shares.notes::moved),
             api = Api(fs, Wakers.get(this), driveNames, shares, PublicTunnel::url),
             page = { webPage },
             status = { StatusPage.render("NasSaver status", summary(), log.tail(300).asReversed()) },

@@ -80,7 +80,14 @@ object ShareLinks {
         shares ?: Shares(
             fs(ctx), PrefsShares(ctx.applicationContext), log = { Logs.get(ctx.applicationContext).add(it) },
             notesStore = PrefsShares(ctx.applicationContext, "share-notes"),
+            asset = webAsset(ctx.applicationContext),
         ).also { shares = it }
+    }
+
+    /** Files of the app's web folder, read once and kept. */
+    private fun webAsset(ctx: Context): (String) -> ByteArray? {
+        val kept = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+        return { name -> kept[name] ?: runCatching { ctx.assets.open("web/$name").use { it.readBytes() } }.getOrNull()?.also { kept[name] = it } }
     }
 
     /** The folder logins (folders on the tablet), used by the server and by [ShareProvider]. */

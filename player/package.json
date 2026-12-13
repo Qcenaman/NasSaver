@@ -1,0 +1,15 @@
+{
+  "name": "privatube-player",
+  "private": true,
+  "description": "PrivaTube's player for NasSaver: Video.js 10 with a theater button, bundled into app/src/main/assets/web",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --format=esm --minify --legal-comments=eof --banner:js=\"/* PrivaTube player for NasSaver: Video.js 10.9.0 (Apache-2.0, https://github.com/videojs/video.js) with a theater button. */\" --outfile=../app/src/main/assets/web/privatube-player.js && gzip -9 -n -c ../app/src/main/assets/web/privatube-player.js > ../app/src/main/assets/web/privatube-player.js.gzip"
+  },
+  "dependencies": {
+    "@videojs/html": "10.9.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

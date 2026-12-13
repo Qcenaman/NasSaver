@@ -4,6 +4,7 @@ import com.qcenaman.nassaver.core.share.Notes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class NotesTest {
     @Test fun notesSurviveTabsNewlinesAndBackslashes() {
@@ -36,5 +37,22 @@ class NotesTest {
         assertTrue(notes.comment("tok", "7.7.7.7", "", "x") is Notes.Result.Off)
         notes.drop(listOf("tok"))
         assertEquals(Notes.Note(), notes.of("tok"))
+    }
+
+    @Test fun aMovedFolderTakesItsFilesNotesAndADeletedOneDropsThem() {
+        val store = TestServer.MemoryShares()
+        val notes = Notes(store)
+        val dir = File("/storage/X/Films")
+        notes.describe(Notes.fileKey(File(dir, "a.mp4")), "A")
+        notes.describe(Notes.fileKey(File(dir, "sub/b.mp3")), "B")
+        notes.describe(Notes.fileKey(File("/storage/X/Films2/c.mp4")), "C")
+        notes.moved(dir, File("/storage/Y/Old films"))
+        assertEquals("A", notes.of(Notes.fileKey(File("/storage/Y/Old films/a.mp4"))).description)
+        assertEquals("B", notes.of(Notes.fileKey(File("/storage/Y/Old films/sub/b.mp3"))).description)
+        // A folder whose name only starts the same stays where it is.
+        assertEquals("C", notes.of(Notes.fileKey(File("/storage/X/Films2/c.mp4"))).description)
+        assertEquals(Notes.Note(), notes.of(Notes.fileKey(File(dir, "a.mp4"))))
+        notes.moved(File("/storage/Y/Old films"), null)
+        assertEquals(setOf(Notes.fileKey(File("/storage/X/Films2/c.mp4"))), store.saved.keys)
     }
 }

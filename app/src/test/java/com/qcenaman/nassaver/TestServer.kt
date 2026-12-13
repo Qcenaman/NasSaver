@@ -44,12 +44,14 @@ class TestServer(root: File, withLogin: Boolean = true) : AutoCloseable {
     val shareStore = MemoryShares()
     /** The clock share links go by; move it forward to make links expire. */
     @Volatile var clock = 1_000_000L
-    private val shares = Shares(fs, shareStore, now = { clock })
+    val notesStore = MemoryShares()
+    // The player script comes from the app's web folder, as on the TV.
+    private val shares = Shares(fs, shareStore, now = { clock }, notesStore = notesStore, asset = { File("src/main/assets/web/$it").takeIf(File::isFile)?.readBytes() })
     val spaces = Spaces(fs, MemoryShares(), now = { clock })
     /** Folder logins; point them at a fake tablet with setUrl. */
     val logins = FolderLogins(MemoryShares(), now = { clock }, log = { synchronized(logLines) { logLines += it } })
     private val router = Router(
-        auth, WebDav(fs, log = { synchronized(logLines) { logLines += it } }), Api(fs, PcWaker(macStore) { packets += it; 1 }, driveNames, shares),
+        auth, WebDav(fs, log = { synchronized(logLines) { logLines += it } }, moved = shares.notes::moved), Api(fs, PcWaker(macStore) { packets += it; 1 }, driveNames, shares),
         page = { "<html>ui</html>".toByteArray() }, status = { "<html>status</html>" },
         shares = shares,
         spaces = spaces,

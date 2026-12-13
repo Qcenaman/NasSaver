@@ -1,10 +1,12 @@
 package com.qcenaman.nassaver.core.share
 
+import java.io.File
 import java.security.SecureRandom
 
 /**
- * What goes under a shared link's player: the owner's description, and the comments visitors leave.
- * Kept per link token in [store] (one line per field, tabs and newlines escaped).
+ * What goes under PrivaTube's player: the owner's description, and the comments visitors leave.
+ * Each video or song has its own, under [fileKey]; a list or folder link can have an intro text, under its token.
+ * Kept in [store] (one line per field, tabs and newlines escaped).
  */
 class Notes(private val store: Shares.Store, private val now: () -> Long = System::currentTimeMillis) {
     /** [ip] is the visitor's full address: only the owner sees it; [name] is empty when they gave none. */
@@ -112,6 +114,44 @@ class Notes(private val store: Shares.Store, private val now: () -> Long = Syste
         if (all().keys.removeAll(tokens.toSet())) persist()
     }
 
+    /**
+     * A file or folder was moved to [to], or deleted ([to] null): what its files had follows them, or is forgotten.
+     * A folder carries everything inside it.
+     */
+    @Synchronized
+    fun moved(from: File, to: File?) {
+        val a = fileKey(from)
+        val m = all()
+        val hits = m.keys.filter { it == a || it.startsWith(a + File.separator) }
+        if (hits.isEmpty()) return
+        hits.forEach { k ->
+            val n = m.remove(k) ?: return@forEach
+            if (to != null) fileKey(to).plus(k.removePrefix(a)).let { dest -> m[dest] = merge(m[dest], n) }
+        }
+        persist()
+    }
+
+    /**
+     * Before 0.13.0 a description and comments belonged to a link: those of a file link now go to its file
+     * ([fileOf] gives a link token's file, null for list and folder links, which keep theirs as their intro).
+     */
+    @Synchronized
+    fun adopt(fileOf: (String) -> File?) {
+        val m = all()
+        val old = m.keys.filter { !it.startsWith(FILE) }.sorted().mapNotNull { t -> fileOf(t)?.let { t to it } }
+        if (old.isEmpty()) return
+        old.forEach { (t, f) -> m.remove(t)?.let { n -> fileKey(f).let { k -> m[k] = merge(m[k], n) } } }
+        persist()
+    }
+
+    /** Two links to the same file: both descriptions (when they differ) and all comments, oldest first. */
+    private fun merge(a: Note?, b: Note): Note {
+        if (a == null) return b
+        val desc = listOf(a.description, b.description).filter { it.isNotEmpty() }.distinct().joinToString("\n\n").take(MAX_DESCRIPTION)
+        val comments = (a.comments + b.comments).distinctBy { it.id }.sortedBy { it.time }.takeLast(MAX_COMMENTS)
+        return Note(desc, a.commentsOn && b.commentsOn, comments)
+    }
+
     private fun newId() = ByteArray(ID_BYTES).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
     /** In-memory notes, for tests and for a server without a place to keep them. */
@@ -122,6 +162,11 @@ class Notes(private val store: Shares.Store, private val now: () -> Long = Syste
     }
 
     companion object {
+        private const val FILE = "f:"
+
+        /** Where a video's or song's own description and comments are kept: its real path. */
+        fun fileKey(f: File): String = FILE + f.absoluteFile.normalize().path
+
         const val MAX_DESCRIPTION = 5000
         const val MAX_TEXT = 1000
         const val MAX_NAME = 40

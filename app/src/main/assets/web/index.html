@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NasSaver</title>
+<script type="module" src="/s/_/player-1.js"></script>
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#111827;--muted:#6b7280;--line:#e5e7eb;--hover:#f1f5f9;--accent:#2563eb;--accent-fg:#fff;--bad:#dc2626;--bar:#e5e7eb}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2f37;--hover:#20242b;--accent:#60a5fa;--accent-fg:#0b1220;--bad:#f87171;--bar:#2a2f37}}
@@ -69,16 +70,25 @@ main{max-width:1100px;margin:0 auto;padding:12px 16px 120px}
 .dialog .folders div{padding:9px 16px;cursor:pointer}
 .dialog .folders div:hover{background:var(--hover)}
 .dialog .act{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px}
-.dialog .share{padding:4px 16px 8px}
-.dialog .share label{display:block;margin-bottom:8px}
-.dialog .share select,.dialog .share input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-.dialog .share input{width:100%;box-sizing:border-box;margin-top:8px}
-.dialog .share textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical}
-.dialog .share input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
-.dialog .notes{overflow:auto}
-.dialog .cmt{border-top:1px solid var(--line);padding:8px 0;display:flex;gap:8px;align-items:flex-start}
-.dialog .cmt .txt{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.dialog .cmt .who{font-size:12px;color:var(--muted)}
+.share{padding:4px 16px 8px}
+.share label{display:block;margin-bottom:8px}
+.share select,.share input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.share input{width:100%;box-sizing:border-box;margin-top:8px}
+.share textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical}
+.share input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
+.notes{overflow:auto}
+.notes .nb{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.notes .nb label{margin:0}
+.cmt{border-top:1px solid var(--line);padding:8px 0;display:flex;gap:8px;align-items:flex-start}
+.cmt .txt{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmt .who{font-size:12px;color:var(--muted)}
+.overlay.media .stage{display:block;overflow:auto;padding:0 14px 24px}
+.overlay .pt{max-width:1100px;margin:0 auto;border-radius:12px;overflow:hidden;background:#000}
+.overlay .pt video-player,.overlay .pt audio-player{display:block}
+.overlay .pt video{display:block;width:100%;aspect-ratio:16/9;max-height:calc(100vh - 150px);max-width:none}
+.overlay .song{padding:18px;background:linear-gradient(135deg,#1e3a8a,#0f1115 70%)}
+.overlay .song .art{display:flex;align-items:center;justify-content:center;aspect-ratio:16/6;max-height:34vh;font-size:64px}
+.overlay .opanel{max-width:1100px;margin:12px auto 0;background:var(--card);color:var(--fg);border-radius:12px;padding:10px 0 4px}
+.overlay .opanel h4{margin:0;padding:0 16px 4px;font-size:15px}
 .dialog .links{overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);min-height:120px}
 .dialog .links>.muted{padding:14px 16px}
 .dialog .link{display:flex;gap:8px;align-items:center;padding:9px 16px;border-bottom:1px solid var(--line)}
@@ -277,6 +287,7 @@ function openMenu(ev, e, p, items, isSearch){
   add(e.dir ? 'Open' : 'Open / play', () => open(e, p, items, isSearch));
   if (isSearch) add('Show in folder', () => go(parentOf(p)));
   if (!e.dir) add('Download', () => download(p));
+  if (!e.dir && playable(p)) add('Description & comments', () => notesDialog(baseName(p), {path: p}));
   add(e.dir ? 'Share folder link' : 'Share link', () => e.dir ? shareFolder(p) : shareFile(p));
   add('Rename', () => rename(p));
   add('Move', () => moveItems([p]));
@@ -341,13 +352,19 @@ function shareSelected(){
     (days, title) => sharesReq('POST', {kind: 'list', title, days}, media.join('\n')), results ? '' : baseName(cur));
 }
 async function notesReq(method, params, body){ const r = await fetch('/api/notes?' + new URLSearchParams(params), {method, headers:{'X-NasSaver':'1'}, body}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('error ' + r.status)); return j; }
-// A link's description (only you write it) and its visitors' comments, with their full IP: shown here only.
-function notesDialog(s){
-  const d = dialog(`<h3></h3><div class="where">The description shows under the player. Visitors see a commenter's name, or their IP with the last part hidden.</div><div class="share notes"><label>Description<textarea rows="5" maxlength="5000" placeholder="What this video is about"></textarea></label><label><input type="checkbox"> Comments on</label><div class="cmts"><div class="muted">Loading…</div></div></div><div class="act"><button class="btn" data-a="cancel">Close</button><button class="btn primary" data-a="save">Save description</button></div>`);
-  d.querySelector('h3').textContent = s.name;
-  const area = d.querySelector('textarea'), on = d.querySelector('input[type=checkbox]'), list = d.querySelector('.cmts'), q = {token: s.token};
+// A video's or song's description (only you write it) and its visitors' comments, with their full IP (shown here only).
+// q is {path} for a file in this page or {token} of a link: a file link gives its file's, a list or folder link its intro.
+function notesPanel(q){
+  const box = document.createElement('div'); box.className = 'share notes';
+  box.innerHTML = '<label>Description<textarea rows="4" maxlength="5000" placeholder="What this is about"></textarea></label><div class="nb"><button class="btn primary" data-a="save">Save description</button><label class="on"><input type="checkbox"> Comments on</label></div><div class="cmts"><div class="muted">Loading…</div></div>';
+  const area = box.querySelector('textarea'), on = box.querySelector('input[type=checkbox]'), list = box.querySelector('.cmts');
   const show = j => {
     area.value = j.description; on.checked = j.comments_on; list.innerHTML = '';
+    if (j.kind === 'list') {
+      box.querySelector('.on').hidden = true;
+      list.innerHTML = '<div class="muted">This text shows beside the list on the link\'s page. Each video and song has its own description and comments: write them from its ⋯ menu, or under it while it plays here.</div>';
+      return;
+    }
     if (!j.comments.length) { list.innerHTML = '<div class="muted">No comments yet.</div>'; return; }
     j.comments.forEach(c => {
       const row = document.createElement('div'); row.className = 'cmt';
@@ -356,19 +373,21 @@ function notesDialog(s){
       row.querySelector('.tx').textContent = c.text;
       row.querySelector('button').onclick = async () => {
         if (!confirm('Delete this comment?')) return;
-        try { show(await notesReq('DELETE', {token: s.token, id: c.id})); toast('Comment deleted'); } catch (e) { toast(e.message, true); }
+        try { show(await notesReq('DELETE', {...q, id: c.id})); toast('Comment deleted'); } catch (e) { toast(e.message, true); }
       };
       list.append(row);
     });
   };
-  notesReq('GET', q).then(show).catch(e => toast(e.message, true));
-  on.onchange = async () => { try { show(await notesReq('POST', {token: s.token, comments: on.checked ? 'on' : 'off'})); toast(on.checked ? 'Comments on' : 'Comments off'); } catch (e) { toast(e.message, true); } };
-  d.onclick = async ev => {
-    const a = ev.target.dataset && ev.target.dataset.a;
-    if (a === 'cancel' || ev.target === d) return d.remove();
-    if (a !== 'save') return;
-    try { show(await notesReq('POST', q, area.value)); toast('Description saved'); } catch (e) { toast(e.message, true); }
-  };
+  notesReq('GET', q).then(show).catch(e => { list.innerHTML = ''; toast(e.message, true); });
+  on.onchange = async () => { try { show(await notesReq('POST', {...q, comments: on.checked ? 'on' : 'off'})); toast(on.checked ? 'Comments on' : 'Comments off'); } catch (e) { toast(e.message, true); } };
+  box.querySelector('[data-a=save]').onclick = async () => { try { show(await notesReq('POST', q, area.value)); toast('Description saved'); } catch (e) { toast(e.message, true); } };
+  return box;
+}
+function notesDialog(name, q){
+  const d = dialog(`<h3></h3><div class="where">It shows under the player wherever this plays: here and in every share link. Visitors see a commenter's name, or their IP with the last part hidden.</div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
+  d.querySelector('h3').textContent = name;
+  d.querySelector('.where').after(notesPanel(q));
+  d.onclick = ev => { if (ev.target === d || (ev.target.dataset && ev.target.dataset.a === 'cancel')) d.remove(); };
 }
 function showLinks(){
   const d = dialog(`<h3>Share links</h3><div class="where">Each link lets anyone watch or download what you shared, without the login. Make one with the 🔗 next to a file or folder, or tick several files and tap Share.</div><div class="links"></div><div class="act"><button class="btn" data-a="cancel">Close</button></div>`);
@@ -388,7 +407,7 @@ function showLinks(){
         r.querySelector('.sub').textContent = (s.missing ? gone : what + size(s.size)) + ' · ' + s.downloads + (s.downloads === 1 ? ' download · ' : ' downloads · ') + (s.media ? s.plays + (s.plays === 1 ? ' play · ' : ' plays · ') : '') + (s.comments ? s.comments + (s.comments === 1 ? ' comment · ' : ' comments · ') : '') + expiryText(s);
         const [copy, notes, del] = r.querySelectorAll('button');
         copy.onclick = () => copyText(shareUrl(s));
-        notes.onclick = () => notesDialog(s);
+        notes.onclick = () => notesDialog(s.name, {token: s.token});
         del.onclick = async () => {
           if (!confirm('Delete the link for "' + s.name + '"? ' + (s.kind === 'file' ? 'The file itself stays.' : 'The files themselves stay.'))) return;
           try { await sharesReq('DELETE', {token: s.token}); toast('Link deleted'); show(); } catch (e) { toast(e.message, true); }
@@ -459,15 +478,30 @@ function preview(list, i){
     o.querySelector('.t').textContent = baseName(p) + (list.length > 1 ? `  (${i + 1}/${list.length})` : '');
     o.querySelector('[data-a=dl]').href = dav(p) + '?download=1';
     o.querySelector('[data-a=prev]').style.visibility = o.querySelector('[data-a=next]').style.visibility = list.length > 1 ? 'visible' : 'hidden';
-    st.innerHTML = '';
+    st.innerHTML = ''; o.classList.toggle('media', k === 'video' || k === 'audio');
     if (k === 'image') { const im = new Image(); im.src = dav(p); st.append(im); }
-    else if (k === 'video') { const v = document.createElement('video'); v.controls = v.autoplay = v.playsInline = true; v.src = dav(p); v.onerror = () => toast('Your browser can\'t play this video format. Download it instead.', true); st.append(v); }
-    else if (k === 'audio') { const a = document.createElement('audio'); a.controls = a.autoplay = true; a.src = dav(p); st.append(a); }
+    else if (k === 'video' || k === 'audio') {
+      // PrivaTube's player, then the description and comments: the same as on share links, but here you write them.
+      const skin = 'style="--media-accent-color:#2563eb;--media-accent-text-color:#fff;--media-border-radius:0"';
+      st.innerHTML = k === 'video'
+        ? `<div class="pt no-theater"><video-player><privatube-video-skin ${skin}><video playsinline autoplay></video></privatube-video-skin></video-player></div>`
+        : `<div class="pt song"><div class="art" aria-hidden="true">🎵</div><audio-player><privatube-audio-skin ${skin}><audio autoplay></audio></privatube-audio-skin></audio-player></div>`;
+      const m = st.querySelector('video,audio'); m.src = dav(p);
+      m.onerror = () => toast('Your browser can\'t play this format. Download it instead.', true);
+      setTimeout(() => { if (!customElements.get('privatube-video-skin')) m.controls = true; }, 5000);
+      const panel = document.createElement('div'); panel.className = 'opanel';
+      panel.innerHTML = '<h4>Description and comments</h4>'; panel.append(notesPanel({path: p})); st.append(panel);
+    }
     else { const pre = document.createElement('pre'); pre.textContent = 'Loading…'; st.append(pre); try { const r = await fetch(dav(p), {headers:{Range:'bytes=0-524287'}}); pre.textContent = await r.text() + (r.status === 206 ? '\n\n… (first 512 KB shown)' : ''); } catch (e) { pre.textContent = e.message; } }
   };
   const close = () => { o.remove(); document.removeEventListener('keydown', key); };
   const step = d => { i = (i + d + list.length) % list.length; show(); };
-  const key = ev => { if (ev.key === 'Escape') close(); else if (ev.key === 'ArrowRight' && list.length > 1) step(1); else if (ev.key === 'ArrowLeft' && list.length > 1) step(-1); };
+  const typing = ev => /^(input|textarea|select)$/i.test((ev.composedPath()[0] || {}).tagName || '');
+  const key = ev => {
+    if (ev.key === 'Escape') return close();
+    if (list.length < 2 || typing(ev) || o.classList.contains('media')) return;
+    if (ev.key === 'ArrowRight') step(1); else if (ev.key === 'ArrowLeft') step(-1);
+  };
   document.addEventListener('keydown', key);
   o.onclick = ev => { const a = ev.target.dataset.a; if (a === 'close' || ev.target.classList.contains('stage')) close(); else if (a === 'prev') step(-1); else if (a === 'next') step(1); else if (a === 'share') shareFile(list[i]); };
   show();

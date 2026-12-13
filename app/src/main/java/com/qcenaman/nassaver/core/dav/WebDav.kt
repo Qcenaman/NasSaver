@@ -20,6 +20,8 @@ class WebDav(
     private val fs: VirtualFs,
     private val prefix: String = "/dav",
     private val log: (String) -> Unit = {},
+    /** A file or folder was moved (from, to) or deleted (from, null), so what belongs to it can follow. */
+    private val moved: (File, File?) -> Unit = { _, _ -> },
 ) {
     fun handle(req: Request, path: String): Response = when (req.method) {
         "OPTIONS" -> options()
@@ -216,6 +218,7 @@ class WebDav(
         if (node.isDriveRoot) return Response.text(403, "cannot delete a drive\n")
         if (!node.file.exists()) return Response.text(404, "not found\n")
         if (!FileOps.deleteTree(node.file)) return Response.text(500, "could not delete everything\n")
+        moved(node.file, null)
         log("delete ${node.path} from ${req.remote}")
         return Response.empty(204)
     }
@@ -249,12 +252,14 @@ class WebDav(
         if (existed) {
             if (!overwrite) return Response.text(412, "destination exists\n")
             if (!FileOps.deleteTree(dest.file)) return Response.text(500, "cannot replace destination\n")
+            moved(dest.file, null)
         }
         try {
             if (move) FileOps.move(src.file, dest.file) else FileOps.copyTree(src.file, dest.file)
         } catch (e: IOException) {
             return if (isNoSpace(e)) Response.text(507, "drive is full\n") else Response.text(500, "${e.message}\n")
         }
+        if (move) moved(src.file, dest.file)
         log("${if (move) "move" else "copy"} ${src.path} -> ${dest.path} from ${req.remote}")
         return Response.empty(if (existed) 204 else 201)
     }

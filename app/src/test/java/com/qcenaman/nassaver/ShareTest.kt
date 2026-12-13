@@ -150,13 +150,16 @@ class ShareTest {
         assertNull(r.header("content-disposition"))
         // The page points at its own link only.
         val refs = Regex("(?:src|href)=\"([^\"]*)\"").findAll(r.text).map { it.groupValues[1] }.toSet()
-        assertEquals(setOf("?play", "?dl=1"), refs)
+        assertEquals(setOf("/s/_/player-1.js", "?play", "?dl=1"), refs)
+        // PrivaTube's player: its script from this server only, the theater-button skin, no description box while there is none.
+        assertTrue(r.header("content-security-policy")!!.contains("script-src 'self' 'unsafe-inline'"))
+        assertTrue(r.text.contains("<privatube-video-skin") && r.text.contains("<div class=\"desc\" id=\"ds\" hidden>"))
         // It keeps playing in the background and answers the phone's media controls.
         assertTrue(r.text.contains("navigator.mediaSession") && r.text.contains("keep(()=>m"))
         // Music gets an audio player.
         File(s.driveA, "song.mp3").writeText("x")
         val song = s.req("GET", field(s.link("/Drive%20A/song.mp3"), "url"), headers = browser, login = false)
-        assertTrue(song.text.contains("<audio"))
+        assertTrue(song.text.contains("<audio") && song.text.contains("<privatube-audio-skin"))
         assertFalse(song.text.contains("<video"))
     }
 
@@ -272,7 +275,7 @@ class ShareTest {
         val pg = s.req("GET", "/s/$token/", headers = browser, login = false)
         assertEquals(200, pg.status)
         assertEquals("private, no-store", pg.header("cache-control"))
-        assertTrue(pg.text.contains("<h1>Films</h1>"))
+        assertTrue(pg.text.contains("<h2>Films</h2>"))
         val refs = Regex("href=\"([^\"]*)\"").findAll(pg.text).map { it.groupValues[1] }.toList()
         assertEquals(listOf("a%20song.mp3?dl=1", "a%20song.mp3", "b.mp4"), refs)
         assertFalse(pg.text.contains("private") || pg.text.contains("notes.txt") || pg.text.contains("c.mp4"))
@@ -313,7 +316,7 @@ class ShareTest {
         assertEquals("Our <holiday>", field(made.text, "name"))
         val token = field(made.text, "token")
         val pg = s.req("GET", "/s/$token/", headers = browser, login = false)
-        assertTrue(pg.text.contains("<h1>Our &lt;holiday&gt;</h1>"))
+        assertTrue(pg.text.contains("<h2>Our &lt;holiday&gt;</h2>"))
         assertFalse(pg.text.contains("notes.txt"))
         val refs = Regex("href=\"([^\"]*)\"").findAll(pg.text).map { it.groupValues[1] }.toList()
         assertEquals(listOf("0/one.mp4?dl=1", "0/one.mp4", "1/two.mp3"), refs)
@@ -364,13 +367,15 @@ class ShareTest {
         assertTrue(again.delete(list.token))
     }
 
-    @Test fun visitorsCommentAndOnlyTheOwnerDescribes() = TestServer(tmp.root).use { s ->
+    @Test fun eachVideoHasItsOwnDescriptionAndComments() = TestServer(tmp.root).use { s ->
         File(s.driveA, "a.mp4").writeText("0123456789")
         val token = field(s.link("/Drive%20A/a.mp4"), "token")
-        // The owner's description goes through the logged-in API, with the page's header.
+        // The owner's description goes through the logged-in API, with the page's header: by the link, or by the file.
         val described = s.req("POST", "/api/notes?token=$token", "Our trip <to> the beach\nDay 1".toByteArray(), headers = page)
         assertEquals(described.text, 200, described.status)
+        assertEquals("file", field(described.text, "kind"))
         assertEquals(403, s.req("POST", "/api/notes?token=$token", "x".toByteArray()).status)
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20A/a.mp4").text.contains("Our trip <to> the beach"))
         // The internet reaches no notes API at all.
         assertEquals(404, s.req("POST", "/api/notes?token=$token", "x".toByteArray(), headers = page, login = false, port = s.publicPort).status)
         // Visitors comment over the internet: the Funnel helper tells who they are.
@@ -387,27 +392,128 @@ class ShareTest {
         assertEquals("/s/$token/a.mp4#comments", form.header("location"))
         // The page shows the description and the comments, newest first, escaped, and never a full IP.
         val pg = s.req("GET", "/s/$token/a.mp4", headers = browser, login = false, port = s.publicPort).text
-        assertTrue(pg.contains("<div class=\"desc\">Our trip &lt;to&gt; the beach\nDay 1</div>"))
+        assertTrue(pg.contains("<div class=\"desc\" id=\"ds\"><div class=\"tx\">Our trip &lt;to&gt; the beach\nDay 1</div>"))
         assertTrue(pg.contains("Nice &lt;b&gt;video&lt;/b&gt;"))
         assertTrue(pg.indexOf("From a form") < pg.indexOf("<b>Ana</b>"))
         assertTrue(pg.contains("<b>203.0.113.x</b>"))
         assertFalse(pg.contains("203.0.113.42") || pg.contains("198.51.100.7"))
         assertEquals("(3)", Regex("id=\"cn\">([^<]*)<").find(pg)!!.groupValues[1])
+        // They belong to the video: another link to it shows the same, and its comments add to them.
+        val other = field(s.link("/Drive%20A/a.mp4"), "token")
+        val pg2 = s.req("GET", "/s/$other/a.mp4", headers = browser, login = false).text
+        assertTrue(pg2.contains("Our trip &lt;to&gt; the beach") && pg2.contains("<b>Ana</b>"))
+        assertEquals(201, s.req("POST", "/s/$other/a.mp4?comment", "text=Via+the+other+link".toByteArray(), headers = pub, login = false, port = s.publicPort).status)
+        assertTrue(s.req("GET", "/s/$token/a.mp4", headers = browser, login = false).text.contains("Via the other link"))
         // The owner sees the full IPs, deletes a comment and turns comments off.
-        val owner = s.req("GET", "/api/notes?token=$token").text
+        val owner = s.req("GET", "/api/notes?path=/Drive%20A/a.mp4").text
         assertTrue(owner.contains("\"ip\":\"203.0.113.42\"") && owner.contains("\"ip\":\"198.51.100.7\""))
-        assertEquals("3", field(s.req("GET", "/api/shares").text, "comments"))
+        assertTrue(Regex("\"comments\":4[,}]").findAll(s.req("GET", "/api/shares").text).count() == 2)
         val oldest = Regex("\"id\":\"([0-9a-f]+)\"").findAll(owner).last().groupValues[1]
-        assertEquals(200, s.req("DELETE", "/api/notes?token=$token&id=$oldest", headers = page).status)
+        assertEquals(200, s.req("DELETE", "/api/notes?path=/Drive%20A/a.mp4&id=$oldest", headers = page).status)
         assertFalse(s.req("GET", "/s/$token/a.mp4", headers = browser, login = false).text.contains("Nice &lt;b&gt;"))
-        assertEquals(200, s.req("POST", "/api/notes?token=$token&comments=off", headers = page).status)
+        assertEquals(200, s.req("POST", "/api/notes?token=$other&comments=off", headers = page).status)
         val off = s.req("GET", "/s/$token/a.mp4", headers = browser, login = false).text
         assertFalse(off.contains("id=\"comments\""))
-        assertTrue(off.contains("class=\"desc\""))
+        assertTrue(off.contains("class=\"desc\" id=\"ds\">"))
         assertEquals(403, s.req("POST", "/s/$token/a.mp4?comment", "text=x".toByteArray(), headers = pub, login = false, port = s.publicPort).status)
-        // Deleting the link deletes what was written about it.
+        // Deleting the links leaves what belongs to the video.
         s.req("DELETE", "/api/shares?token=$token", headers = page)
+        s.req("DELETE", "/api/shares?token=$other", headers = page)
         assertEquals(404, s.req("GET", "/api/notes?token=$token").status)
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20A/a.mp4").text.contains("Our trip <to> the beach"))
+        assertTrue(s.req("GET", "/s/${field(s.link("/Drive%20A/a.mp4"), "token")}/a.mp4", headers = browser, login = false).text.contains("Our trip &lt;to&gt;"))
+        // Only videos and music have one.
+        File(s.driveA, "doc.txt").writeText("x")
+        assertEquals(404, s.req("GET", "/api/notes?path=/Drive%20A/doc.txt").status)
+        assertEquals(404, s.req("GET", "/api/notes?path=/Drive%20A/missing.mp4").status)
+    }
+
+    @Test fun listItemsLoadTheirOwnNotesAndTheListHasAnIntro() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "one.mp4").writeText("111")
+        File(s.driveA, "two.mp3").writeText("22")
+        val made = s.req("POST", "/api/shares?kind=list&title=Trip", "/Drive A/one.mp4\n/Drive A/two.mp3".toByteArray(), headers = page)
+        val token = field(made.text, "token")
+        assertEquals(200, s.req("POST", "/api/notes?path=/Drive%20A/one.mp4", "The <first> one".toByteArray(), headers = page).status)
+        // The page's script asks for each item's notes as it plays it; visitors never see an IP.
+        val pub = mapOf("Accept" to "application/json", "X-Forwarded-For" to "203.0.113.42")
+        assertEquals(201, s.req("POST", "/s/$token/1/two.mp3?comment", "name=Rui&text=Good+song".toByteArray(), headers = pub, login = false, port = s.publicPort).status)
+        val one = s.req("GET", "/s/$token/0/one.mp4?notes", login = false, port = s.publicPort)
+        assertEquals("application/json; charset=utf-8", one.header("content-type"))
+        assertEquals("{\"description\":\"The \\u003cfirst> one\",\"comments_on\":true,\"comments\":[]}", one.text)
+        val two = s.req("GET", "/s/$token/1/two.mp3?notes", login = false).text
+        assertTrue(two.contains("\"name\":\"Rui\"") && two.contains("\"text\":\"Good song\"") && !two.contains("203.0.113"))
+        assertEquals("1", field(s.req("GET", "/api/shares").text, "comments"))
+        // The list itself takes no comments, and no item outside it is reachable this way.
+        assertEquals(404, s.req("POST", "/s/$token/?comment", "text=x".toByteArray(), headers = pub, login = false).status)
+        assertEquals(404, s.req("GET", "/s/$token/2/x.mp4?notes", login = false).status)
+        // Its link can have an intro text, shown beside the list; comments stay with each item.
+        val intro = s.req("POST", "/api/notes?token=$token", "Our <trip>".toByteArray(), headers = page)
+        assertEquals("list", field(intro.text, "kind"))
+        assertEquals(400, s.req("POST", "/api/notes?token=$token&comments=off", headers = page).status)
+        val pg = s.req("GET", "/s/$token/", headers = browser, login = false).text
+        assertTrue(pg.contains("<div class=\"intro\">Our &lt;trip&gt;</div>"))
+        assertTrue(pg.contains("<section id=\"comments\" hidden>") && pg.contains("<template id=\"ta\">"))
+        // An item opened on its own shows its own notes.
+        assertTrue(s.req("GET", "/s/$token/0/one.mp4", headers = browser, login = false).text.contains("The &lt;first&gt; one"))
+    }
+
+    @Test fun notesFollowRenamesAndMovesAndGoWithTheFile() = TestServer(tmp.root).use { s ->
+        File(s.driveA, "x").mkdirs()
+        File(s.driveA, "x/a.mp4").writeText("1")
+        assertEquals(200, s.req("POST", "/api/notes?path=/Drive%20A/x/a.mp4", "Kept".toByteArray(), headers = page).status)
+        val dest = mapOf("Destination" to "/dav/Drive%20B/y")
+        assertEquals(201, s.req("MOVE", "/dav/Drive%20A/x", headers = dest).status)
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20B/y/a.mp4").text.contains("\"description\":\"Kept\""))
+        assertEquals(201, s.req("MOVE", "/dav/Drive%20B/y/a.mp4", headers = mapOf("Destination" to "/dav/Drive%20B/y/b.mp4")).status)
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20B/y/b.mp4").text.contains("\"description\":\"Kept\""))
+        // A copy starts with none; a deleted file takes its notes with it.
+        assertEquals(201, s.req("COPY", "/dav/Drive%20B/y/b.mp4", headers = mapOf("Destination" to "/dav/Drive%20B/y/c.mp4")).status)
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20B/y/c.mp4").text.contains("\"description\":\"\""))
+        assertEquals(204, s.req("DELETE", "/dav/Drive%20B/y/b.mp4").status)
+        File(s.driveB, "y/b.mp4").writeText("new")
+        assertTrue(s.req("GET", "/api/notes?path=/Drive%20B/y/b.mp4").text.contains("\"description\":\"\""))
+        assertTrue(s.notesStore.saved.isEmpty())
+    }
+
+    @Test fun playerScriptIsServedToAnyoneAndKept() = TestServer(tmp.root).use { s ->
+        val js = s.req("GET", "/s/_/player-1.js", login = false, port = s.publicPort)
+        assertEquals(200, js.status)
+        assertEquals("text/javascript; charset=utf-8", js.header("content-type"))
+        assertEquals("public, max-age=31536000, immutable", js.header("cache-control"))
+        assertNull(js.header("content-encoding"))
+        assertTrue(js.text.startsWith("/* PrivaTube player for NasSaver: Video.js"))
+        assertTrue(js.text.contains("privatube-theater") && js.text.contains("privatube-video-skin"))
+        val gz = s.req("GET", "/s/_/player-1.js", headers = mapOf("Accept-Encoding" to "gzip, deflate"), login = false)
+        assertEquals("gzip", gz.header("content-encoding"))
+        assertEquals(js.text, java.util.zip.GZIPInputStream(gz.body.inputStream()).readBytes().decodeToString())
+        assertTrue(gz.body.size < js.body.size / 3)
+        for (path in listOf("/s/_/privatube-player.js", "/s/_/../web/index.html", "/s/_/", "/s/_")) {
+            assertEquals(path, 404, s.req("GET", path, login = false).status)
+        }
+        assertEquals(405, s.req("POST", "/s/_/player-1.js", login = false).status)
+    }
+
+    @Test fun notesOfOldFileLinksMoveToTheirFile() {
+        val root = tmp.newFolder("drive")
+        val file = File(root, "a.mp4").apply { writeText("x") }
+        val store = TestServer.MemoryShares()
+        val (a, b, list) = listOf("a", "b", "c").map { it.repeat(32) }
+        store.saved = mapOf(a to "1|0|0|${file.absolutePath}", b to "2|0|0|${file.absolutePath}", list to "3|0|0|?list\nMix\n${file.absolutePath}")
+        val notesStore = TestServer.MemoryShares()
+        notesStore.saved = mapOf(
+            a to "d\tFirst\nc\t01\t5\t1.2.3.4\tAna\thi\n",
+            b to "d\tSecond\noff\nc\t02\t3\t5.6.7.8\t\tolder\n",
+            list to "d\tAbout the mix\n",
+        )
+        val shares = Shares(VirtualFs({ listOf(Drive("USB", root)) }, cacheMs = 0), store, notesStore = notesStore)
+        val n = shares.notes.of(com.qcenaman.nassaver.core.share.Notes.fileKey(file))
+        assertEquals("First\n\nSecond", n.description)
+        assertFalse(n.commentsOn)
+        assertEquals(listOf("older", "hi"), n.comments.map { it.text })
+        assertEquals("About the mix", shares.notes.of(list).description)
+        assertEquals(setOf("f:" + file.absoluteFile.normalize().path, list), notesStore.saved.keys)
+        assertEquals("f:" + file.absoluteFile.normalize().path to true, shares.noteKey(b))
+        assertEquals(list to false, shares.noteKey(list))
     }
 
     @Test fun linkExpiresAndADeletedFileGives404() = TestServer(tmp.root).use { s ->
