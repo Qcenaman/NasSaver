@@ -7,7 +7,10 @@ import com.qcenaman.nassaver.core.http.Request
 import com.qcenaman.nassaver.core.http.Response
 import com.qcenaman.nassaver.core.share.FolderLogins
 
-/** CodeRoom's "/nas/" API as the handoff describes it, over in-memory folders, for testing folder logins. */
+/**
+ * CodeRoom's (or WhatsLocal's) "/nas/" API as the handoff describes it, over in-memory folders, for testing folder
+ * logins. A file named "a/b.txt" is in subfolder "a"; "a/" (or "") lists a folder.
+ */
 class FakeTablet(private val key: String) : AutoCloseable {
     inner class Person(val id: String, var name: String, password: String, val label: String, val quota: Long) {
         var epoch = 1L
@@ -54,7 +57,7 @@ class FakeTablet(private val key: String) : AutoCloseable {
         if (req.query["epoch"] != p.epoch.toString()) return Response.json(409, "{\"error\":\"epoch\"}")
         val name = m.groupValues[2]
         return when {
-            name.isEmpty() -> Response.json(200, listing(p))
+            name.isEmpty() || name.endsWith("/") -> Response.json(200, listing(p, name))
             req.method == "GET" -> p.files[name]?.let { file(req, it) } ?: Response.json(404, "{}")
             req.method == "PUT" -> put(req, p, name)
             req.method == "DELETE" -> if (p.files.remove(name) != null) Response.empty(204) else Response.json(404, "{}")
@@ -69,8 +72,14 @@ class FakeTablet(private val key: String) : AutoCloseable {
         return Response.json(201, "{\"name\":${str(name)}}")
     }
 
-    private fun listing(p: Person) = "{\"label\":${str(p.label)},\"used\":${p.files.values.sumOf { it.size }},\"quota\":${p.quota},\"files\":[" +
-        p.files.entries.mapIndexed { i, (n, b) -> "{\"name\":${str(n)},\"size\":${b.size},\"mtime\":${1_700_000_000_000L + i}}" }.joinToString(",") + "]}"
+    private fun listing(p: Person, dir: String): String {
+        val inside = p.files.entries.withIndex().filter { it.value.key.startsWith(dir) }
+        val files = inside.filter { !it.value.key.removePrefix(dir).contains('/') }
+            .joinToString(",") { (i, e) -> "{\"name\":${str(e.key.removePrefix(dir))},\"size\":${e.value.size},\"mtime\":${1_700_000_000_000L + i}}" }
+        val dirs = inside.map { it.value.key.removePrefix(dir) }.filter { it.contains('/') }.map { it.substringBefore('/') }.distinct()
+            .joinToString(",") { "{\"name\":${str(it)},\"mtime\":1700000000000}" }
+        return "{\"label\":${str(p.label)},\"used\":${p.files.values.sumOf { it.size }},\"quota\":${p.quota},\"files\":[$files],\"dirs\":[$dirs]}"
+    }
 
     private fun file(req: Request, data: ByteArray): Response {
         val r = Regex("^bytes=(\\d+)-(\\d+)$").find(req.header("range").orEmpty())

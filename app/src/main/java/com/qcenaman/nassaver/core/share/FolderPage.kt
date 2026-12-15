@@ -7,18 +7,25 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The page of a private folder: its files, newest first, with upload, download and delete. */
+/** The page of a private folder: its subfolders, then its files newest first, with upload, download and delete. */
 object FolderPage {
-    class Entry(val name: String, val size: Long, val modified: Long)
+    class Entry(val name: String, val size: Long, val modified: Long, val dir: Boolean = false)
 
     /**
      * [title] is HTML already. [top] (HTML, which may hold a form posting to the page itself) goes above the upload button.
-     * The page's links and uploads are relative, so it works under any folder address that ends in "/".
+     * The page's links and uploads are relative, so it works under any folder address that ends in "/". [up] adds a
+     * link to the folder above.
      */
-    fun render(title: String, used: Long, quota: Long, entries: List<Entry>, top: String = ""): Response {
+    fun render(title: String, used: Long, quota: Long, entries: List<Entry>, top: String = "", up: Boolean = false): Response {
         val pct = if (quota > 0) (used * 100 / quota).coerceIn(0, 100) else 100
         val day = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
-        val rows = entries.sortedByDescending { it.modified }.joinToString("") { f ->
+        val folders = entries.filter { it.dir }.sortedBy { it.name.lowercase(Locale.ROOT) }.joinToString("") { d ->
+            val u = Http.encodePath(d.name) + "/"
+            "<li><span class=\"ic\">📁</span><div class=\"n\"><a href=\"$u\">${esc(d.name)}</a>" +
+                "<small>${if (d.modified > 0) day.format(Date(d.modified)) else "folder"}</small></div></li>"
+        }
+        val back = if (up) "<li><span class=\"ic\">⬆</span><div class=\"n\"><a href=\"../\">Up one folder</a></div></li>" else ""
+        val rows = back + folders + entries.filter { !it.dir }.sortedByDescending { it.modified }.joinToString("") { f ->
             val u = Http.encodePath(f.name)
             val type = Mime.of(f.name)
             val thumb = when {

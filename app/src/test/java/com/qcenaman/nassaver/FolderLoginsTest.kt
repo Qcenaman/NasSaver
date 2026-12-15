@@ -136,6 +136,57 @@ class FolderLoginsTest {
         }
     }
 
+    /** QwenRoom's folders on the laptop: a second source with its own key, subfolders, and "@local" to reset the login. */
+    @Test fun laptopFoldersWithSubfolders() = TestServer(tmp.root).use { s ->
+        val laptopKey = s.logins.status(FolderLogins.Source.LAPTOP).key
+        assertFalse(laptopKey == s.logins.status().key)
+        FakeTablet(s.logins.status().key).use { tablet ->
+            FakeTablet(laptopKey).use { laptop ->
+                tablet.add(id, "Ana", "secret-pass1", "Ana Silva", 100)
+                val lid = "fedcba9876543210fedcba9876543210"
+                val rui = laptop.add(lid, "Rui", "rui-pass-11", "Rui", 1000)
+                rui.files["top.txt"] = "t".toByteArray()
+                rui.files["Projects/plan.txt"] = "plan".toByteArray()
+                rui.files["Projects/old/notes.txt"] = "n".toByteArray()
+                assertEquals(1, s.logins.setUrl(tablet.url)!!.users)
+                val st = s.logins.setUrl(laptop.url, FolderLogins.Source.LAPTOP)!!
+                assertEquals(st.error, 1, st.users)
+                assertEquals(1, s.logins.status().users)
+                val pub = s.publicPort
+                fun get(path: String, cookie: String? = null) =
+                    s.req("GET", path, headers = cookie?.let { mapOf("Cookie" to it) } ?: emptyMap(), login = false, port = pub)
+
+                val page = get("/u/$lid/")
+                assertTrue(page.text.contains("@local resetlogin") && !page.text.contains("@claude"))
+                assertTrue(get("/u/$id/").text.contains("@claude resetlogin"))
+                assertEquals("/u/$lid/", get("/u/$lid/Projects/").header("location"))
+                // A tablet password doesn't open a laptop folder.
+                assertEquals(401, s.req("POST", "/u/$lid/?login", "name=Ana&password=secret-pass1".toByteArray(), form, login = false, port = pub).status)
+                val ok = s.req("POST", "/u/$lid/?login", "name=rui&password=rui-pass-11".toByteArray(), form, login = false, port = pub)
+                assertEquals(ok.text, 303, ok.status)
+                val cookie = ok.header("set-cookie")!!.substringBefore(';')
+
+                val home = get("/u/$lid/", cookie)
+                assertTrue(home.text, home.text.contains("top.txt") && home.text.contains("href=\"Projects/\"") && !home.text.contains("plan.txt"))
+                val sub = get("/u/$lid/Projects/", cookie)
+                assertEquals(200, sub.status)
+                assertTrue(sub.text, sub.text.contains("plan.txt") && sub.text.contains("href=\"old/\"") && sub.text.contains("href=\"../\""))
+                assertTrue(sub.text.contains("action=\"../?logout\""))
+                assertEquals("plan", get("/u/$lid/Projects/plan.txt", cookie).text)
+                assertEquals("n", get("/u/$lid/Projects/old/notes.txt", cookie).text)
+                val up = s.req("PUT", "/u/$lid/Projects/new.txt", "x".toByteArray(), mapOf("Cookie" to cookie), login = false, port = pub)
+                assertEquals(up.text, 201, up.status)
+                assertEquals("x", rui.files["Projects/new.txt"]!!.decodeToString())
+                assertEquals(204, s.req("DELETE", "/u/$lid/Projects/new.txt", headers = mapOf("Cookie" to cookie), login = false, port = pub).status)
+                assertEquals(400, get("/u/$lid/.hidden/", cookie).status)
+                // The tablet's cookie doesn't reach the laptop folder, and the other way round.
+                assertTrue(get("/u/$id/", cookie).text.contains("Log in"))
+                assertEquals(0, laptop.badSignatures)
+                assertEquals(0, tablet.badSignatures)
+            }
+        }
+    }
+
     @Test fun aWrongKeyGetsNothing() = TestServer(tmp.root).use { s ->
         FakeTablet("not-the-key").use { t ->
             t.add(id, "Ana", "secret-pass1", "Ana Silva", 100)

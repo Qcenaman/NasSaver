@@ -16,10 +16,11 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Folder logins: each person with a private folder on the tablet (WhatsApp Claude and CodeRoom) gets a permanent
- * link "/u/<id>/" here. It asks for the name and password they chose in WhatsApp, then shows their folder, and only
- * that, read live from the tablet through CodeRoom's signed "/nas/" API. The tablet keeps the logins (PBKDF2 hashes);
- * a copy is kept here so passwords are checked here too.
+ * Folder logins: each person with a private folder on the tablet (WhatsApp Claude and CodeRoom) or on the laptop
+ * (WhatsLocal and QwenRoom) gets a permanent link "/u/<id>/" here. It asks for the name and password they chose in
+ * WhatsApp, then shows their folder, and only that, read live from that device through its signed "/nas/" API (each
+ * device has its own key). The devices keep the logins (PBKDF2 hashes); a copy is kept here so passwords are checked
+ * here too. Laptop folders can have subfolders: "/u/<id>/a/b/" lists one.
  */
 class FolderLogins(
     private val store: Shares.Store,
@@ -30,7 +31,13 @@ class FolderLogins(
     /** A PBKDF2-HMAC-SHA256 password hash: [salt] and [hash] in hex. */
     class Secret(val iter: Int, val salt: String, val hash: String)
 
-    class User(val id: String, val name: String, val secret: Secret, val epoch: Long, val label: String)
+    class User(val id: String, val name: String, val secret: Secret, val epoch: Long, val label: String, val source: Source = Source.TABLET)
+
+    /** Where folders live: [prefix] of its settings, and the WhatsApp word that resets a login there. */
+    enum class Source(val prefix: String, val trigger: String) {
+        TABLET("", "@claude"),
+        LAPTOP("laptop.", "@local"),
+    }
 
     /** What [ShareProvider] reports: the tablet's address, the shared key, how many logins came over and when. */
     class Status(val url: String, val key: String, val users: Int, val synced: Long, val error: String)
@@ -38,7 +45,8 @@ class FolderLogins(
     private val random = SecureRandom()
     private var settings: MutableMap<String, String>? = null
     @Volatile private var users: Map<String, User> = emptyMap()
-    @Volatile private var pulledAt = 0L
+    private val bySource = java.util.concurrent.ConcurrentHashMap<Source, Map<String, User>>()
+    private val pulledAt = java.util.concurrent.ConcurrentHashMap<Source, Long>()
     private val pullLock = Any()
     private val failures = HashMap<String, MutableList<Long>>()
 
@@ -47,10 +55,16 @@ class FolderLogins(
     @Synchronized
     private fun settings(): MutableMap<String, String> = settings ?: HashMap(store.load()).also { m ->
         var changed = false
-        for (k in listOf("key", "secret")) if (m[k].isNullOrEmpty()) { m[k] = hex(KEY_BYTES); changed = true }
+        for (k in listOf("secret") + Source.entries.map { it.prefix + "key" }) if (m[k].isNullOrEmpty()) { m[k] = hex(KEY_BYTES); changed = true }
         if (changed) store.save(m)
-        users = parseUsers(m["users"].orEmpty())
+        for (src in Source.entries) bySource[src] = parseUsers(m[src.prefix + "users"].orEmpty(), src)
+        merge()
         settings = m
+    }
+
+    @Synchronized
+    private fun merge() {
+        users = Source.entries.flatMap { bySource[it].orEmpty().values }.associateBy { it.id }
     }
 
     @Synchronized
@@ -60,45 +74,47 @@ class FolderLogins(
         store.save(m)
     }
 
-    fun status(): Status {
-        pull(0L)
+    fun status(source: Source = Source.TABLET): Status {
+        pull(0L, source)
         val m = settings()
-        return Status(m["url"].orEmpty(), m["key"].orEmpty(), users.size, m["synced"]?.toLongOrNull() ?: 0L, m["error"].orEmpty())
+        val p = source.prefix
+        return Status(m[p + "url"].orEmpty(), m[p + "key"].orEmpty(), bySource[source].orEmpty().size, m[p + "synced"]?.toLongOrNull() ?: 0L, m[p + "error"].orEmpty())
     }
 
-    /** Sets where CodeRoom's API is ("https://…", no path after it), then fetches the logins; null when [url] is no address. */
-    fun setUrl(url: String): Status? {
+    /** Sets where a device's API is ("https://…", no path after it), then fetches the logins; null when [url] is no address. */
+    fun setUrl(url: String, source: Source = Source.TABLET): Status? {
         val u = url.trim().trimEnd('/')
         if (!Regex("^https?://[A-Za-z0-9.-]+(:\\d{1,5})?$").matches(u)) return null
-        update { it["url"] = u }
-        return status()
+        update { it[source.prefix + "url"] = u }
+        return status(source)
     }
 
-    /** Fetches the logins from the tablet, unless the last try was less than [minAge] ms ago. */
-    private fun pull(minAge: Long) = synchronized(pullLock) {
+    /** Fetches the logins from one device, unless the last try was less than [minAge] ms ago. */
+    private fun pull(minAge: Long, source: Source) = synchronized(pullLock) {
         val t = now()
-        if (settings()["url"].isNullOrEmpty() || t - pulledAt < minAge) return@synchronized
-        pulledAt = t
+        val p = source.prefix
+        if (settings()[p + "url"].isNullOrEmpty() || t - (pulledAt[source] ?: 0L) < minAge) return@synchronized
+        pulledAt[source] = t
         try {
-            val c = open("GET", "/nas/users")
+            val c = open(source, "GET", "/nas/users")
             try {
                 val code = c.responseCode
-                if (code != 200) throw IOException("the tablet answered HTTP $code")
+                if (code != 200) throw IOException("the folders' device answered HTTP $code")
                 val body = read(c.inputStream, USERS_MAX)
-                val got = parseUsers(body, strict = true)
-                users = got
-                update { it["users"] = body; it["synced"] = t.toString(); it.remove("error") }
+                bySource[source] = parseUsers(body, source, strict = true)
+                merge()
+                update { it[p + "users"] = body; it[p + "synced"] = t.toString(); it.remove(p + "error") }
             } finally {
                 c.disconnect()
             }
         } catch (e: IOException) {
-            update { it["error"] = e.message ?: e.javaClass.simpleName }
+            update { it[p + "error"] = e.message ?: e.javaClass.simpleName }
         } catch (e: MiniJson.BadJson) {
-            update { it["error"] = "the tablet's list of logins is not valid JSON: " + e.message }
+            update { it[p + "error"] = "the device's list of logins is not valid JSON: " + e.message }
         }
     }
 
-    private fun parseUsers(json: String, strict: Boolean = false): Map<String, User> {
+    private fun parseUsers(json: String, source: Source, strict: Boolean = false): Map<String, User> {
         if (json.isEmpty()) return emptyMap()
         val root = try {
             MiniJson.parse(json) as? Map<*, *>
@@ -107,30 +123,32 @@ class FolderLogins(
             null
         }
         val list = root?.get("users") as? List<*> ?: if (strict) throw MiniJson.BadJson("no users list") else return emptyMap()
-        return list.mapNotNull { (it as? Map<*, *>)?.let(::userOf) }.associateBy { it.id }
+        return list.mapNotNull { (it as? Map<*, *>)?.let { m -> userOf(m, source) } }.associateBy { it.id }
     }
 
-    private fun userOf(m: Map<*, *>): User? {
+    private fun userOf(m: Map<*, *>, source: Source): User? {
         val id = (m["id"] as? String)?.takeIf { ID.matches(it) } ?: return null
         val iter = (m["iter"] as? Number)?.toLong()?.takeIf { it in MIN_ITER..MAX_ITER } ?: return null
         val salt = (m["salt"] as? String)?.takeIf { HEX.matches(it) } ?: return null
         val hash = (m["hash"] as? String)?.takeIf { it.length == HASH_HEX && HEX.matches(it) } ?: return null
         val name = (m["name"] as? String)?.takeIf { it.isNotBlank() } ?: return null
-        return User(id, name, Secret(iter.toInt(), salt, hash), (m["epoch"] as? Number)?.toLong() ?: 0L, (m["label"] as? String).orEmpty())
+        return User(id, name, Secret(iter.toInt(), salt, hash), (m["epoch"] as? Number)?.toLong() ?: 0L, (m["label"] as? String).orEmpty(), source)
     }
 
     private fun user(id: String): User? {
-        pull(FRESH_MS)
-        users[id]?.let { return it }
-        pull(MIN_PULL_MS)
+        users[id]?.let { known ->
+            pull(FRESH_MS, known.source)
+            users[id]?.let { return it }
+        }
+        for (src in Source.entries) pull(MIN_PULL_MS, src)
         return users[id]
     }
 
     // ---- the signed API on the tablet ----------------------------------------------------------------------
 
-    private fun open(method: String, target: String): HttpURLConnection {
+    private fun open(source: Source, method: String, target: String): HttpURLConnection {
         val m = settings()
-        val url = URL(m["url"].orEmpty() + target)
+        val url = URL(m[source.prefix + "url"].orEmpty() + target)
         val time = now().toString()
         return connect(url).apply {
             requestMethod = method
@@ -139,7 +157,7 @@ class FolderLogins(
             instanceFollowRedirects = false
             useCaches = false
             setRequestProperty("X-Nas-Time", time)
-            setRequestProperty("X-Nas-Sig", hmacHex(m["key"].orEmpty(), method + "\n" + url.file + "\n" + time))
+            setRequestProperty("X-Nas-Sig", hmacHex(m[source.prefix + "key"].orEmpty(), method + "\n" + url.file + "\n" + time))
         }
     }
 
@@ -154,8 +172,20 @@ class FolderLogins(
         if (!rest.contains('/')) return Response.redirect(PREFIX + id + "/").header("Cache-Control", "no-store")
         val name = rest.substringAfter('/')
         if (name.isEmpty()) return home(req, u, client, secure)
-        if (!loggedIn(req, u)) return Response.text(401, "Log in first: reload the page.\n").header("Cache-Control", "no-store")
-        if (!Spaces.validName(name)) return Response.text(400, "bad file name\n")
+        if (!loggedIn(req, u)) {
+            if (name.endsWith("/") && req.method == "GET") return Response(303).header("Location", PREFIX + u.id + "/").header("Cache-Control", "no-store")
+            return Response.text(401, "Log in first: reload the page.\n").header("Cache-Control", "no-store")
+        }
+        if (name.endsWith("/")) {
+            if (!validPath(name.dropLast(1))) return Response.text(400, "bad folder name\n")
+            if (req.method != "GET" && req.method != "HEAD") return Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD")
+            return try {
+                folder(u, secure, name)
+            } catch (e: IOException) {
+                offline(e)
+            }
+        }
+        if (!validPath(name)) return Response.text(400, "bad file name\n")
         return try {
             when (req.method) {
                 "GET", "HEAD" -> download(req, u, name)
@@ -173,7 +203,7 @@ class FolderLogins(
         req.method == "POST" && req.query.containsKey("logout") ->
             Response(303).header("Location", PREFIX + u.id + "/").header("Set-Cookie", cookie(u, "", 0, secure)).header("Cache-Control", "no-store")
         req.method != "GET" && req.method != "HEAD" -> Response.text(405, "method not allowed\n").header("Allow", "GET, HEAD, POST")
-        !loggedIn(req, u) -> loginPage(200, "")
+        !loggedIn(req, u) -> loginPage(200, "", u.source)
         else -> try {
             folder(u, secure)
         } catch (e: IOException) {
@@ -183,7 +213,7 @@ class FolderLogins(
 
     private fun login(req: Request, u: User, client: String, secure: Boolean): Response {
         val key = u.id + "|" + client
-        if (locked(key) || locked(client)) return loginPage(429, "Too many tries. Wait 15 minutes, then try again.")
+        if (locked(key) || locked(client)) return loginPage(429, "Too many tries. Wait 15 minutes, then try again.", u.source)
         val form = Http.parseQuery(req.bodyText(FORM_MAX))
         val name = form["name"].orEmpty().trim()
         val password = form["password"].orEmpty()
@@ -191,7 +221,7 @@ class FolderLogins(
         var ok = matches(who, name, password)
         if (!ok) {
             // Maybe the login was just changed in WhatsApp: fetch it again and try once more.
-            pull(MIN_PULL_MS)
+            pull(MIN_PULL_MS, u.source)
             users[u.id]?.takeIf { it.secret.hash != u.secret.hash || !it.name.equals(u.name, ignoreCase = true) }?.let {
                 who = it
                 ok = matches(it, name, password)
@@ -201,7 +231,7 @@ class FolderLogins(
             failed(key)
             failed(client)
             log("folder login: wrong name or password for " + u.label + "'s folder from " + client)
-            return loginPage(401, "Wrong name or password.")
+            return loginPage(401, "Wrong name or password.", u.source)
         }
         synchronized(failures) { failures.remove(key) }
         log("folder login: " + who.label + "'s folder opened from " + client)
@@ -217,8 +247,8 @@ class FolderLogins(
         return good && u.name.equals(name, ignoreCase = true)
     }
 
-    private fun folder(u: User, secure: Boolean): Response {
-        val c = open("GET", target(u))
+    private fun folder(u: User, secure: Boolean, sub: String = ""): Response {
+        val c = open(u.source, "GET", target(u, sub))
         try {
             val code = c.responseCode
             if (code == 409) return loggedOut(u, secure)
@@ -230,10 +260,16 @@ class FolderLogins(
                 val n = (e["name"] as? String)?.takeIf(Spaces::validName) ?: return@mapNotNull null
                 FolderPage.Entry(n, (e["size"] as? Number)?.toLong() ?: 0L, (e["mtime"] as? Number)?.toLong() ?: 0L)
             }
+            val dirs = (m["dirs"] as? List<*>).orEmpty().mapNotNull { d ->
+                val e = d as? Map<*, *> ?: return@mapNotNull null
+                val n = (e["name"] as? String)?.takeIf(Spaces::validName) ?: return@mapNotNull null
+                FolderPage.Entry(n, 0L, (e["mtime"] as? Number)?.toLong() ?: 0L, dir = true)
+            }
             val label = (m["label"] as? String)?.ifBlank { null } ?: u.label
+            val where = if (sub.isEmpty()) "" else " / " + FolderPage.esc(sub.trimEnd('/').replace("/", " / "))
             return FolderPage.render(
-                FolderPage.esc(label) + "'s folder", (m["used"] as? Number)?.toLong() ?: 0L, (m["quota"] as? Number)?.toLong() ?: 0L, files,
-                top = LOGOUT,
+                FolderPage.esc(label) + "'s folder" + where, (m["used"] as? Number)?.toLong() ?: 0L, (m["quota"] as? Number)?.toLong() ?: 0L,
+                dirs + files, top = logout("../".repeat(sub.count { it == '/' })), up = sub.isNotEmpty(),
             )
         } catch (e: MiniJson.BadJson) {
             throw IOException("bad folder list: " + e.message, e)
@@ -243,7 +279,7 @@ class FolderLogins(
     }
 
     private fun download(req: Request, u: User, name: String): Response {
-        val c = open(req.method, target(u, name))
+        val c = open(u.source, req.method, target(u, name))
         req.header("range")?.let { c.setRequestProperty("Range", it) }
         req.header("if-range")?.let { c.setRequestProperty("If-Range", it) }
         val code = c.responseCode
@@ -276,7 +312,7 @@ class FolderLogins(
 
     private fun upload(req: Request, u: User, name: String, client: String): Response {
         val length = req.header("content-length")?.toLongOrNull() ?: return Response.text(411, "the upload needs a Content-Length\n")
-        val c = open("PUT", target(u, name))
+        val c = open(u.source, "PUT", target(u, name))
         try {
             val cutOff = sendBody(c, req, length)
             val code = c.responseCode
@@ -313,7 +349,7 @@ class FolderLogins(
     }
 
     private fun remove(u: User, name: String, client: String): Response {
-        val c = open("DELETE", target(u, name))
+        val c = open(u.source, "DELETE", target(u, name))
         try {
             return when (val code = c.responseCode) {
                 200, 204 -> {
@@ -349,8 +385,8 @@ class FolderLogins(
         "$COOKIE=$value; Path=$PREFIX${u.id}/; Max-Age=$maxAge; HttpOnly; SameSite=Lax" + if (secure) "; Secure" else ""
 
     private fun loggedOut(u: User, secure: Boolean): Response {
-        pull(0L)
-        return loginPage(200, "Your login was changed. Log in with the new name and password.")
+        pull(0L, u.source)
+        return loginPage(200, "Your login was changed. Log in with the new name and password.", u.source)
             .header("Set-Cookie", cookie(u, "", 0, secure))
     }
 
@@ -368,7 +404,7 @@ class FolderLogins(
 
     // ---- pages and helpers ---------------------------------------------------------------------------------
 
-    private fun loginPage(status: Int, message: String): Response = Response.html(
+    private fun loginPage(status: Int, message: String, source: Source): Response = Response.html(
         status,
         """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Your folder</title><style>
@@ -384,16 +420,19 @@ ${if (message.isEmpty()) "" else "<p class=\"e\">" + FolderPage.esc(message) + "
 <label>Name<input name="name" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <button type="submit">Log in</button></form>
-<p class="m" style="margin-top:14px">Forgot them? Send <b>@claude resetlogin &lt;new name&gt; &lt;new password&gt;</b> in WhatsApp.</p></main></body></html>""",
+<p class="m" style="margin-top:14px">Forgot them? Send <b>${source.trigger} resetlogin &lt;new name&gt; &lt;new password&gt;</b> in WhatsApp.</p></main></body></html>""",
     ).header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").header("X-Robots-Tag", "noindex")
         .header("X-Content-Type-Options", "nosniff").header("X-Frame-Options", "DENY")
         .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 
     private fun offline(e: IOException): Response {
-        log("folder login: the tablet could not be reached: " + (e.message ?: e.javaClass.simpleName))
+        log("folder login: the folders' device could not be reached: " + (e.message ?: e.javaClass.simpleName))
         return Response.text(503, "Your folder's device can't be reached right now. Try again in a few minutes.\n")
             .header("Cache-Control", "no-store").header("Retry-After", "60")
     }
+
+    /** A path inside a folder: each part a plain name (no "..", no hidden files). */
+    private fun validPath(p: String) = p.length <= PATH_MAX && p.split('/').all(Spaces::validName)
 
     private fun notFound() = Response.text(404, "This link does not exist.\n").header("Cache-Control", "no-store")
 
@@ -421,10 +460,12 @@ ${if (message.isEmpty()) "" else "<p class=\"e\">" + FolderPage.esc(message) + "
         private const val CONNECT_MS = 5_000
         private const val READ_MS = 30_000
         private const val FORM_MAX = 4 * 1024
+        private const val PATH_MAX = 1000
         private const val USERS_MAX = 1 shl 20
         private const val LIST_MAX = 4 shl 20
         private const val ANSWER_MAX = 64 * 1024
-        private const val LOGOUT = "<form method=\"post\" action=\"?logout\" style=\"margin:0 0 14px\">" +
+        /** The log-out button; [back] leads from a subfolder to the folder's home page ("" there). */
+        private fun logout(back: String) = "<form method=\"post\" action=\"$back?logout\" style=\"margin:0 0 14px\">" +
             "<button class=\"b\" style=\"width:auto;padding:0 14px\" type=\"submit\">Log out</button></form>"
 
         /** HMAC-SHA256 of [message] (UTF-8) with [key]'s own text (UTF-8) as the key, in lowercase hex. */
@@ -445,7 +486,7 @@ ${if (message.isEmpty()) "" else "<p class=\"e\">" + FolderPage.esc(message) + "
                     val n = it.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
-                    if (out.size() > max) throw IOException("the tablet's answer is too long")
+                    if (out.size() > max) throw IOException("the device's answer is too long")
                 }
                 out.toString("UTF-8")
             }
